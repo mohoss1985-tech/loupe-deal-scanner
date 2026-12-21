@@ -169,6 +169,8 @@ export function createHud(rootEl) {
       clearTimer();
       if (!rootEl.firstElementChild) api.reset();
       fillFrom(a || {});
+      // the scan is over: any cell still waiting has no answer, so stop the shimmer
+      rootEl.querySelectorAll('.shim').forEach((sh) => sh.replaceWith(document.createTextNode('—')));
       const v = deal?.verdict;
       if (v) {
         const small = v === 'BUY' ? `Pay up to ${uiMoney(deal.max_pay, a.currency)}`
@@ -187,7 +189,7 @@ export function createHud(rootEl) {
       rootEl.hidden = false;
       const code = err?.code || 'network';
       let secs = Math.max(1, Math.round(+err?.retryAfter || 40));
-      const text = (HUD_ERR_TEXT[code] || (() => err?.message || 'Something went wrong. Try again.'))(secs);
+      const text = err?.uiText || (HUD_ERR_TEXT[code] || (() => err?.message || 'Something went wrong. Try again.'))(secs);
       const showDemo = code === 'network' || code === 'cors' || code === 'no_key' || code === 'not_granted';
       const canRetry = code !== 'no_key' && code !== 'not_granted' && code !== 'bad_key';
       filled.verdict = null;
@@ -195,7 +197,7 @@ export function createHud(rootEl) {
         <p data-msg>${esc(text)}</p>
         ${canRetry ? `<button type="button" class="btn" data-act="retry"${code === 'rate_limited' ? ' disabled' : ''}>Retry</button>` : ''}
         ${showDemo ? '<button type="button" class="btn brass" data-act="demo">Use demo</button>' : ''}
-        ${code === 'bad_key' || code === 'no_key' ? '<button type="button" class="btn" data-act="settings">Settings</button>' : ''}</div>`;
+        ${code === 'bad_key' || code === 'no_key' || err?.uiText ? '<button type="button" class="btn" data-act="settings">Settings</button>' : ''}</div>`;
       // partial rows stay; unfilled shimmer stops so nothing pretends to load
       rootEl.querySelectorAll('.shim').forEach((s) => s.replaceWith(document.createTextNode(s.closest('[data-f=name]') ? 'No answer yet' : '—')));
       const r = slot('verdict').querySelector('[data-act=retry]');

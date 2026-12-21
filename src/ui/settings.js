@@ -6,6 +6,9 @@ import { sessionStats } from '../lib/stats.js';
 import { MODELS, engineStatus, engineLimits, availableEngines, createGeminiEngine, createOpenrouterEngine } from '../engine/index.js';
 import { uiIcon } from './hud.js';
 
+/** Shown in Settings so a cached old build can be spotted (audit P0-4). Keep in step with index.html meta. */
+export const LOUPE_VERSION = '2.1.0';
+
 const SET_CURRENCIES = ['USD', 'EUR', 'GBP', 'CHF', 'CAD', 'AUD', 'JPY', 'AED', 'MAD'];
 const SET_MARKETS = [['Global', 'Global'], ['Europe', 'Europe'], ['US', 'United States'], ['UK', 'United Kingdom'], ['Middle East', 'Middle East'], ['Asia', 'Asia']];
 const SET_ENGINE_INFO = {
@@ -47,7 +50,7 @@ export function renderSettings(rootEl, { onChange = () => {}, currentEngine = nu
 
   rootEl.innerHTML = `<div class="page-in">
     <div class="pagebar"><a class="btn ghost backbtn" href="#camera">${uiIcon('chevron-left')}Camera</a></div>
-    <h1 style="font:400 32px/1.1 var(--f-display);margin-bottom:16px">Settings</h1>
+    <h1 class="page-h1">Settings</h1>
 
     <section class="set-sec" aria-labelledby="st-eng"><h2 id="st-eng">Engine</h2>
       <fieldset class="radios"><legend class="vh">Which engine reads your photos</legend>
@@ -92,8 +95,9 @@ export function renderSettings(rootEl, { onChange = () => {}, currentEngine = nu
     </section>
 
     <section class="set-sec"><h2>About the estimates</h2>
-      <p class="muted">Loupe reads photos with the engine you pick and estimates resale from public sold listings when the engine can search, or from the model's own knowledge when it can't (marked "Model estimate"). It is not a certified appraisal: authenticate anything valuable with a specialist before buying or selling.</p>
+      <p class="muted">Loupe reads photos with the engine you pick. The Precise engine prices coins and banknotes from the Numista catalogue, only after you confirm the match. AI engines estimate resale from public listings when they can search, or from the model's own knowledge when they can't (marked "Model estimate"). It is not a certified appraisal: authenticate anything valuable with a specialist before buying or selling.</p>
     </section>
+    <p class="version" data-version>Loupe ${esc(LOUPE_VERSION)} · ${artifact ? 'inside Claude' : 'GitHub Pages'} · engine: ${esc(SET_ENGINE_INFO[currentEngine]?.label || currentEngine || '—')}</p>
   </div>`;
 
   const $ = (sel) => rootEl.querySelector(sel);

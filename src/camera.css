@@ -101,3 +101,6 @@
   .ov-pin.ping{animation:none!important}
   .ov-tag:active,.ov-pin:active{transform:translateX(var(--nx,0px))}
 }
+
+/* flag collides with another tag above and below: drop it; the brass tag, the pill ("best: #2") and the sheet row still mark the best piece */
+.ov-t.flag-inside .ov-flag{display:none}

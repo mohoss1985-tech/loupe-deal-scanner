@@ -34,32 +34,65 @@ export function rangeBarHtml(a, deal) {
   </div>`;
 }
 
-/** Precise engine block (Builder P): face value, Numista prices by grade, eBay asking prices. Empty for other engines. */
+const SHEET_GRADE_NAME = { g: 'Good', vg: 'Very good', f: 'Fine', vf: 'Very fine', xf: 'Extremely fine', au: 'About uncirculated', unc: 'Uncirculated' };
+
+/** Where the price comes from, shown right under the verdict (audit P1-7). Never hidden below the fold. */
+export function basisLineHtml(a) {
+  if (!a) return '';
+  const pb = a.price_basis;
+  let tone = 'warn', icon = 'triangle-alert', text = '';
+  if (a.illustrative) text = 'Sample figures, illustrative';
+  else if (pb === 'face_value') { tone = 'ok'; icon = 'circle-check'; text = 'Everyday circulation coin: worth its face value'; }
+  else if (pb === 'catalogue') {
+    tone = 'ok'; icon = 'circle-check';
+    const g = a.grade_prices?.grade || a.catalogue?.grade;
+    text = `Numista price guide${g ? `, grade ${String(g).toUpperCase()}` : ''}`;
+  } else if (pb === 'asking_listings') { tone = 'ok'; icon = 'circle-check'; text = `From ${a.comps?.n ?? 'live'} eBay asking prices, lowered 15 %`; }
+  else if (pb === 'none') { tone = 'mute'; icon = 'circle-help'; text = 'No price found yet'; }
+  else if (pb === 'sold_listings') { tone = 'ok'; icon = 'circle-check'; text = `From ${a.sources?.length || 'live'} web source${a.sources?.length === 1 ? '' : 's'}`; }
+  else if (pb === 'model_estimate') text = 'Model estimate, no live prices';
+  if (!text) return '';
+  return `<p class="basisline ${tone}">${uiIcon(icon, 'b')}<span>${esc(text)}</span></p>`;
+}
+
+/** Precise engine block: face value, Numista prices by grade, eBay listings or the "coming soon" note. Empty for other engines. */
 export function preciseHtml(a) {
   if (!a || a.engine !== 'precise') return '';
   const out = [];
   const cat = a.catalogue, gp = a.grade_prices, comps = a.comps;
-  if (a.face_value && a.face_value.value != null) {
-    out.push(`<p class="face-value"><b>Face value: ${esc(uiMoney(a.face_value.value, a.face_value.currency || a.currency))}</b>${a.price_basis === 'face_value' ? ' · worth face value, don\'t pay more' : ''}</p>`);
-  }
   if (cat) {
     const issue = cat.issue;
-    out.push(`<p class="cat-line">${cat.obverse_thumbnail ? `<img src="${esc(cat.obverse_thumbnail)}" alt="" width="48" height="48" loading="lazy" referrerpolicy="no-referrer">` : ''}
-      <span><b>${esc(cat.title)}</b>, ${esc(cat.issuer || '')}${issue?.year ? ` · ${esc(issue.year)}` : ''}${issue?.mintage ? ` · mintage ${esc(Number(issue.mintage).toLocaleString('en'))}` : ''}${cat.composition ? `<small>${esc(cat.composition)}</small>` : ''}</span></p>`);
+    const meta = [cat.issuer, issue?.year, issue?.mintage ? `mintage ${Number(issue.mintage).toLocaleString('en')}` : '', cat.composition].filter(Boolean);
+    out.push(`<div class="cat-id">
+      ${cat.obverse_thumbnail ? `<img src="${esc(cat.obverse_thumbnail)}" alt="Catalogue picture, obverse" width="64" height="64" loading="lazy" referrerpolicy="no-referrer">` : ''}
+      ${cat.reverse_thumbnail ? `<img src="${esc(cat.reverse_thumbnail)}" alt="Catalogue picture, reverse" width="64" height="64" loading="lazy" referrerpolicy="no-referrer">` : ''}
+      <p><b>${esc(cat.title)}</b>${meta.map((m) => `<small>${esc(m)}</small>`).join('')}</p>
+    </div>`);
+  }
+  if (a.face_value && a.face_value.value != null) {
+    const fv = uiMoney(a.face_value.value, a.face_value.currency || a.currency);
+    out.push(`<div class="face-value${a.price_basis === 'face_value' ? ' rules' : ''}">
+      <p class="fv-n">Face value: ${esc(fv)}</p>
+      <p class="fv-s">${a.price_basis === 'face_value' ? `Everyday circulation coin, worth its face value. Don't pay more than ${esc(fv)}.` : 'The catalogue price for your grade is higher than face value, so Loupe uses the catalogue price.'}</p>
+    </div>`);
   }
   if (gp?.prices?.length) {
-    out.push(`<table class="grades"><caption>Numista price guide by grade (${esc(gp.currency)})</caption>
-      <thead><tr><th scope="col">Grade</th><th scope="col">Value</th></tr></thead>
-      <tbody>${gp.prices.map((p) => `<tr${p.grade === gp.grade ? ' class="on" aria-current="true"' : ''}><th scope="row">${esc(p.grade.toUpperCase())}${p.grade === gp.grade ? ' (yours)' : ''}</th><td>${esc(uiMoney(p.price, gp.currency))}</td></tr>`).join('')}</tbody></table>`);
+    out.push(`<table class="grades">
+      <caption>Price by grade <span>Numista price guide, ${esc(gp.currency)}</span></caption>
+      <thead class="vh"><tr><th scope="col">Grade</th><th scope="col">Catalogue price</th></tr></thead>
+      <tbody>${gp.prices.map((p) => {
+        const on = p.grade === gp.grade;
+        return `<tr${on ? ' class="on" aria-current="true"' : ''}><th scope="row"><abbr title="${esc(SHEET_GRADE_NAME[p.grade] || p.grade)}">${esc(p.grade.toUpperCase())}</abbr><span class="gname">${esc(SHEET_GRADE_NAME[p.grade] || '')}</span>${on ? '<span class="yours">Your piece</span>' : ''}</th><td>${esc(uiMoney(p.price, gp.currency))}</td></tr>`;
+      }).join('')}</tbody></table>`);
   } else if (cat) out.push('<p class="muted">Numista has no prices for this issue yet.</p>');
-  if (cat) out.push(`<p class="src-line muted">Source: <a href="${esc(cat.url)}" target="_blank" rel="noopener">Numista</a>${cat.checked_at ? `, checked ${esc(String(cat.checked_at).slice(0, 10))}` : ''}. A price guide, not sold prices.</p>`);
+  if (cat) out.push(`<p class="src-line">Source: <a href="${esc(cat.url)}" target="_blank" rel="noopener">Numista catalogue${uiIcon('external')}</a>${cat.checked_at ? `, checked ${esc(String(cat.checked_at).slice(0, 10))}` : ''}. A price guide, not sold prices.</p>`);
   if (comps) {
-    out.push(`<h4 class="comps-h">Live listings: asking prices, not sold</h4>
-      <p>${comps.n} listings${comps.median != null ? ` · median ${esc(uiMoney(comps.median, comps.currency))} · range ${esc(uiMoney(comps.low, comps.currency))}–${esc(uiMoney(comps.high, comps.currency))}` : ''}</p>
-      ${comps.items?.length ? `<ul class="comps">${comps.items.map((it) => `<li><a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.title)}</a> <b>${esc(uiMoney(it.price, it.currency))}</b>${it.condition ? ` <small>${esc(it.condition)}</small>` : ''}</li>`).join('')}</ul>` : ''}
-      <p class="src-line muted">Source: eBay (${esc(comps.marketplace || '')}), checked ${esc(String(comps.checked_at || '').slice(0, 10))}.</p>`);
+    out.push(`<div class="comps-box"><h4>Live listings <span>asking prices, not sold</span></h4>
+      <p class="comps-sum num">${esc(comps.n)} listings${comps.median != null ? ` · median ${esc(uiMoney(comps.median, comps.currency))} · ${esc(uiMoney(comps.low, comps.currency))}–${esc(uiMoney(comps.high, comps.currency))}` : ''}</p>
+      ${comps.items?.length ? `<ul class="comps">${comps.items.map((it) => `<li><a href="${esc(it.url)}" target="_blank" rel="noopener"><b class="num">${esc(uiMoney(it.price, it.currency))}</b><span>${esc(it.title)}${it.condition ? `<small>${esc(it.condition)}</small>` : ''}</span>${uiIcon('external')}</a></li>`).join('')}</ul>` : ''}
+      <p class="src-line">Source: eBay${comps.marketplace ? ` (${esc(comps.marketplace)})` : ''}${comps.checked_at ? `, checked ${esc(String(comps.checked_at).slice(0, 10))}` : ''}.</p></div>`);
   } else if (a.comps_status === 'not_configured') {
-    out.push(`<p class="comps-soon">Price comparisons from eBay coming soon; showing ${cat ? 'catalogue prices' : 'what the photo shows'}.</p>`);
+    out.push(`<p class="comps-soon">${uiIcon('clock')}<span><b>eBay price comparisons: coming soon.</b> For now Loupe shows ${cat ? 'the Numista catalogue price' : 'what the photo shows, with no price'}.</span></p>`);
   }
   if (!out.length) return '';
   return `<section class="sec precise" aria-labelledby="sh-cat"><h3 id="sh-cat">${cat ? 'Catalogue value' : 'Market data'}</h3>${out.join('\n')}</section>`;
@@ -144,11 +177,11 @@ export function createSheet(rootEl) {
       : '';
     return `<div class="sheet-peek">
       ${top}
+      ${basisLineHtml(a)}
       ${v && v !== 'BUY' ? `<p class="verline">${esc(verdictLine(deal, a))}</p>` : ''}
-      ${a.face_value && a.price_basis === 'face_value' ? `<p class="face-value"><b>Face value: ${esc(uiMoney(a.face_value.value, a.face_value.currency || c))}</b></p>` : ''}
       ${askInline}
       <div class="keynums">
-        <div><small>Pay up to</small><b>${esc(uiMoney(deal?.max_pay, c))}</b></div>
+        ${a.price_basis === 'face_value' && a.face_value ? `<div><small>Face value, pay no more</small><b>${esc(uiMoney(a.face_value.value, a.face_value.currency || c))}</b></div>` : `<div><small>Pay up to</small><b>${esc(uiMoney(deal?.max_pay, c))}</b></div>`}
         <div><small>Resale</small><b>${esc(rangeText(a.value_low, a.value_high, c))}</b></div>
       </div>
       <p class="disc">Estimate, not an appraisal. Check sold listings before big buys.</p>
@@ -161,17 +194,15 @@ export function createSheet(rootEl) {
     const plat = FEES.platforms[deal?.platform]?.label || 'eBay';
     const roiPct = deal?.roi == null ? null : Math.round(deal.roi * 100);
     const meta = [a.category, a.origin || a.maker_or_issuer, a.year_or_period].filter(Boolean).join(' · ');
-    const basisBadge = a.price_basis === 'model_estimate' || a.illustrative
-      ? `<span class="basis">${uiIcon('triangle-alert')}${a.illustrative ? 'Sample figures, illustrative' : 'Model estimate, no live prices'}</span>` : '';
     const notice = a.notice === 'no_credits' ? `<p class="hintq" role="note">Live prices need credits. Showing a model estimate.</p>` : '';
     const askEdit = a.ask != null ? `<form class="inlineask" data-form="ask" style="margin:0 0 12px"><label class="askbox"><span class="muted" style="white-space:nowrap">Asking price</span><span class="cur" aria-hidden="true">${esc(sheetCurSymbol(c))}</span><input name="ask" inputmode="decimal" autocomplete="off" value="${a.ask}" aria-label="Asking price"></label><button class="btn" type="submit">Update</button></form>` : '';
     return `
     <section class="sec" aria-label="Deal">
       ${askEdit}
-      ${deal?.max_pay != null ? `<div class="dealline"><span>Open at ${esc(uiMoney(deal.open_with, c))}</span>${deal.profit != null ? `<span>Profit ≈ ${esc(uiMoney(deal.profit, c))}</span>` : ''}${roiPct != null ? `<span>ROI ${roiPct > 999 ? '> 999' : roiPct} %</span>` : ''}</div>` : ''}
+      ${deal?.max_pay != null && a.price_basis !== 'face_value' ? `<div class="dealline"><span>Open at ${esc(uiMoney(deal.open_with, c))}</span>${deal.profit != null ? `<span>Profit ≈ ${esc(uiMoney(deal.profit, c))}</span>` : ''}${roiPct != null && roiPct <= 300 ? `<span>ROI ${roiPct} %</span>` : ''}</div>` : ''}
       ${deal?.hint ? `<p class="hintq">${esc(deal.hint)}</p>` : ''}
       ${rangeBarHtml(a, deal)}
-      ${deal?.max_pay != null ? `<details class="how"><summary>How we got ${esc(uiMoney(deal.max_pay, c))}${uiIcon('chevron-down')}</summary>
+      ${deal?.max_pay != null && a.price_basis !== 'face_value' ? `<details class="how"><summary>How we got ${esc(uiMoney(deal.max_pay, c))}${uiIcon('chevron-down')}</summary>
         <dl>
           <dt>Price basis (between low and mid, by confidence)</dt><dd>${esc(uiMoney(deal.basis, c))}</dd>
           <dt>${esc(plat)} fees</dt><dd>${deal.fee_pct != null ? deal.fee_pct.toFixed(1).replace(/\.0$/, '') + ' %' : '—'}</dd>
@@ -182,7 +213,7 @@ export function createSheet(rootEl) {
         </dl>
         <p>Fees checked ${esc(FEES.checked)}. Change them in Settings.</p></details>` : ''}
       ${a.summary ? `<p class="summary">${esc(a.summary)}</p>` : ''}
-      ${basisBadge}${notice}
+      ${notice}
     </section>
     ${preciseHtml(a)}
     ${checks.length ? `<section class="sec" aria-labelledby="sh-orig"><h3 id="sh-orig">Originality${a.original_pct != null ? ` · ${a.original_pct} %` : ''}</h3>
@@ -202,7 +233,7 @@ export function createSheet(rootEl) {
         ${a.reference ? `<dt>Reference</dt><dd>${esc(a.reference)}</dd>` : ''}
         ${a.year_or_period ? `<dt>Year</dt><dd>${esc(a.year_or_period)}</dd>` : ''}
         <dt>Confidence</dt><dd>${esc(a.confidence ? a.confidence[0].toUpperCase() + a.confidence.slice(1) : '—')}${a.confidence_pct != null ? ` (${a.confidence_pct} %)` : ''}</dd>
-        ${a.engine ? `<dt>Engine</dt><dd>${esc(a.engine === 'demo' ? 'Demo, sample results' : a.engine)}</dd>` : ''}
+        ${a.engine ? `<dt>Engine</dt><dd>${esc(({ demo: 'Demo, sample results', precise: 'Precise (Numista catalogue)', claude: 'Claude', gemini: 'Gemini', openrouter: 'OpenRouter' })[a.engine] || a.engine)}</dd>` : ''}
       </dl></section>
     <section class="sec" aria-labelledby="sh-pr"><h3 id="sh-pr">Prices</h3>
       <div class="prices">
@@ -256,7 +287,7 @@ export function createSheet(rootEl) {
   const api = {
     show(a, deal, opts = {}) {
       cur = { a, deal, opts };
-      rootEl.classList.remove('empty');
+      rootEl.classList.remove('is-idle');
       rootEl.dataset.kind = 'result';
       body.innerHTML = peekHtml(a, deal) + detailHtml(a, deal, opts);
       wire();
@@ -266,7 +297,7 @@ export function createSheet(rootEl) {
     },
     showTray(tray, onPick) {
       cur = null;
-      rootEl.classList.remove('empty');
+      rootEl.classList.remove('is-idle');
       rootEl.dataset.kind = 'tray';
       const c = tray.currency;
       const items = tray.items.slice().sort((x, y) => (y.best - x.best) || ((y.score ?? 0) - (x.score ?? 0)));
@@ -286,7 +317,7 @@ export function createSheet(rootEl) {
     /** Desktop placeholder when nothing is scanned yet. */
     idle(html) {
       cur = null;
-      rootEl.classList.add('empty');
+      rootEl.classList.add('is-idle');
       rootEl.dataset.kind = 'idle';
       body.innerHTML = html;
       current = 'hidden';

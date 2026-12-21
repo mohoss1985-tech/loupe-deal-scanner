@@ -1,12 +1,14 @@
-// ui/confirm.js (Builder P). "Which one is it?" picker (research/04-ux-audit.md, Screen A).
-// confirmCandidates(candidates, {clues, photo, signal}) -> Promise<candidate|null>
+// ui/confirm.js (Builder P, designed in v2.1). "Which one is it?" picker (research/04-ux-audit.md, Screen A).
+// confirmCandidates(candidates, {clues, photo, signal, hidden}) -> Promise<candidate|null>
 //   resolves the chosen catalogue entry, null for "None of these", rejects LoupeError('aborted') on Retake/Escape/abort.
-// Plain semantic markup with simple class names: the designer restyles it later.
+// Layout: a compare strip (your photo beside the selected catalogue pictures), a radiogroup of matches with
+// 5-dot strength + word, a clear "None of these" row, and a sticky Confirm. Always on the dark camera glass.
 import { esc, LoupeError } from '../lib/util.js';
+import { uiIcon } from './hud.js';
 
 function cfDots(score) {
   const n = Math.max(1, Math.min(5, Math.round((score ?? 0) * 5)));
-  return '●'.repeat(n) + '○'.repeat(5 - n);
+  return `<span class="cf-dots" aria-hidden="true">${[0, 1, 2, 3, 4].map((i) => `<i class="${i < n ? 'on' : ''}"></i>`).join('')}</span>`;
 }
 
 function cfYears(c) {
@@ -14,70 +16,108 @@ function cfYears(c) {
   return c.max_year != null && c.max_year !== c.min_year ? `${c.min_year}–${c.max_year}` : String(c.min_year);
 }
 
+function cfImgs(c, size) {
+  const im = (src, side) => src
+    ? `<img src="${esc(src)}" alt="${side}" width="${size}" height="${size}" loading="lazy" referrerpolicy="no-referrer">`
+    : `<span class="cf-noimg" aria-hidden="true">${uiIcon('image')}</span>`;
+  return im(c.obverse_thumbnail, 'Obverse') + im(c.reverse_thumbnail, 'Reverse');
+}
+
 export function confirmCandidates(candidates, { clues = {}, photo = null, signal = null, hidden = false } = {}) {
   return new Promise((resolve, reject) => {
     const list = (candidates || []).slice(0, 8);
     const prevFocus = document.activeElement;
-    const photoUrl = photo instanceof Blob ? URL.createObjectURL(photo) : null;
-    const read = [hidden ? '' : clues.denomination, clues.country, clues.year].filter(Boolean).join(' · ');
+    const photoUrl = photo instanceof Blob ? URL.createObjectURL(photo) : (typeof photo === 'string' ? photo : null);
+    const read = [hidden ? '' : clues.denomination, clues.country, clues.year].filter(Boolean).join(', ');
     const pre = !hidden && list.length && list[0].score >= 0.9 && (list[1]?.score ?? 0) <= 0.5 ? 0 : -1;
     const close2 = list.length > 1 && Math.abs((list[0].score ?? 0) - (list[1].score ?? 0)) <= 0.1;
 
     const root = document.createElement('div');
     root.className = 'confirm';
-    root.setAttribute('role', 'dialog');
-    root.setAttribute('aria-modal', 'true');
-    root.setAttribute('aria-labelledby', 'cf-title');
-    root.innerHTML = `<div class="confirm-card">
+    root.innerHTML = `<div class="confirm-card" role="dialog" aria-modal="true" aria-labelledby="cf-title" aria-describedby="cf-desc">
       <header class="confirm-bar">
-        <button type="button" class="btn ghost" data-cf="retake">‹ Retake</button>
+        <button type="button" class="btn ghost cf-back" data-cf="retake">${uiIcon('chevron-left')}Retake</button>
         <h2 id="cf-title">Which one is it?</h2>
       </header>
-      <div class="confirm-photo">
-        ${photoUrl ? `<img src="${photoUrl}" alt="Your photo">` : ''}
-        <p><b>Your photo</b>${read ? `<small>We read: ${esc(read)}</small>` : ''}</p>
+      <div class="confirm-scroll">
+        <p class="cf-desc" id="cf-desc">Pick the catalogue entry that matches your piece. Prices are looked up only after you confirm.</p>
+        <div class="cf-compare" aria-live="polite">
+          <figure class="cf-yours">
+            ${photoUrl ? `<img src="${photoUrl}" alt="Your photo">` : `<span class="cf-noimg">${uiIcon('camera')}</span>`}
+            <figcaption>Your photo${read ? `<small>We read: ${esc(read)}</small>` : ''}</figcaption>
+          </figure>
+          <figure class="cf-pick" data-pick>
+            <div class="cf-pick-imgs" data-pick-imgs><span class="cf-empty">Pick a match below to compare</span></div>
+            <figcaption data-pick-cap>Catalogue<small>Nothing picked yet</small></figcaption>
+          </figure>
+        </div>
+        ${hidden ? `<p class="confirm-tip">${uiIcon('triangle-alert')}<span>The value isn't printed on this side. Compare the size and colour, or retake with the other side.</span></p>` : ''}
+        ${close2 && !hidden ? `<p class="confirm-tip">${uiIcon('triangle-alert')}<span>Two matches are close. A photo of the other side makes it surer.</span></p>` : ''}
+        <p class="confirm-lbl" id="cf-lbl">Closest catalogue matches</p>
+        <div class="confirm-list" role="radiogroup" aria-labelledby="cf-lbl">
+          ${list.map((c, i) => `<label class="confirm-row">
+            <input class="vh" type="radio" name="cf-pick" value="${i}" ${i === pre ? 'checked' : ''}>
+            <span class="confirm-imgs">${cfImgs(c, 52)}</span>
+            <span class="confirm-text">
+              <b>${esc(c.title)}</b>
+              <small>${esc([c.issuer, cfYears(c), c.object_type].filter(Boolean).join(', '))}</small>
+              <span class="confirm-match">${cfDots(c.score)}<span>${esc(c.match || '')}${i === pre ? ', looks like this one' : ''}</span></span>
+            </span>
+            <span class="cf-radio" aria-hidden="true"></span>
+          </label>`).join('')}
+          <button type="button" class="confirm-none" data-cf="none">
+            <span class="cf-none-i" aria-hidden="true">${uiIcon('x', 'b')}</span>
+            <span><b>None of these</b><small>Show what the photo says, with no price</small></span>
+          </button>
+        </div>
+        <p class="cf-credit">Catalogue data and pictures: <a href="https://en.numista.com/" target="_blank" rel="noopener">Numista</a> (CC BY-NC-SA).</p>
       </div>
-      <p class="confirm-lbl" id="cf-lbl">Closest catalogue matches</p>
-      <div class="confirm-list" role="radiogroup" aria-labelledby="cf-lbl">
-        ${list.map((c, i) => `<label class="confirm-row">
-          <input type="radio" name="cf-pick" value="${i}" ${i === pre ? 'checked' : ''}>
-          <span class="confirm-imgs">
-            ${c.obverse_thumbnail ? `<img src="${esc(c.obverse_thumbnail)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}
-            ${c.reverse_thumbnail ? `<img src="${esc(c.reverse_thumbnail)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}
-          </span>
-          <span class="confirm-text">
-            <b>${esc(c.title)}${c.issuer ? `, ${esc(c.issuer)}` : ''}</b>
-            <small>${esc([cfYears(c), c.object_type].filter(Boolean).join(' · '))}</small>
-            <small class="confirm-match"><span aria-hidden="true">${cfDots(c.score)}</span> ${esc(c.match || '')}${i === pre ? ' · Looks like this one' : ''}</small>
-            <small class="confirm-credit">Image: Numista · <a href="${esc(c.url)}" target="_blank" rel="noopener">catalogue entry</a></small>
-          </span>
-        </label>`).join('')}
-      </div>
-      ${hidden ? '<p class="confirm-tip">The value is not printed on this side, so check the size and colour, or add a photo of the other side.</p>' : ''}
-      ${close2 && !hidden ? '<p class="confirm-tip">Tip: two matches are close. A photo of the other side makes it surer.</p>' : ''}
       <footer class="confirm-foot">
-        <button type="button" class="btn ghost" data-cf="none">None of these</button>
-        <button type="button" class="btn pri" data-cf="ok" ${pre < 0 ? 'disabled' : ''}>Confirm</button>
+        <button type="button" class="btn pri cf-ok" data-cf="ok" ${pre < 0 ? 'disabled' : ''}>Confirm match</button>
       </footer>
-      <p class="disc">Catalogue data and images: Numista. Prices are looked up only after you confirm.</p>
     </div>`;
     document.body.appendChild(root);
+    document.body.classList.add('has-dialog');
 
+    const card = root.querySelector('.confirm-card');
     const okBtn = root.querySelector('[data-cf=ok]');
+    const pickImgs = root.querySelector('[data-pick-imgs]');
+    const pickCap = root.querySelector('[data-pick-cap]');
+    const showPick = () => {
+      const v = root.querySelector('input[name=cf-pick]:checked')?.value;
+      if (v == null) return;
+      const c = list[+v];
+      pickImgs.innerHTML = cfImgs(c, 120);
+      pickCap.innerHTML = `${esc(c.title)}<small>${esc([c.issuer, cfYears(c)].filter(Boolean).join(', '))} · <a href="${esc(c.url)}" target="_blank" rel="noopener">Numista entry</a></small>`;
+      okBtn.disabled = false;
+    };
     const done = (fn, v) => {
       signal?.removeEventListener?.('abort', onAbort);
       document.removeEventListener('keydown', onKey, true);
       root.remove();
-      if (photoUrl) URL.revokeObjectURL(photoUrl);
+      document.body.classList.remove('has-dialog');
+      if (photoUrl && photo instanceof Blob) URL.revokeObjectURL(photoUrl);
       try { prevFocus?.focus?.(); } catch {}
       fn(v);
     };
     const onAbort = () => done(reject, new LoupeError('aborted'));
-    const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); onAbort(); } };
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); onAbort(); return; }
+      if (e.key !== 'Tab') return;
+      // keep Tab inside the dialog (the radiogroup is one tab stop: the checked radio, else the first)
+      const radios = [...card.querySelectorAll('input[name=cf-pick]')];
+      const radioStop = radios.find((x) => x.checked) || radios[0];
+      const f = [...card.querySelectorAll('button:not([disabled]),a[href],input[name=cf-pick]')]
+        .filter((el) => el.name !== 'cf-pick' || el === radioStop);
+      if (!f.length) return;
+      const first = f[0], last = f[f.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    };
     signal?.addEventListener?.('abort', onAbort, { once: true });
     document.addEventListener('keydown', onKey, true);
 
-    root.querySelectorAll('input[name=cf-pick]').forEach((r) => r.addEventListener('change', () => { okBtn.disabled = false; }));
+    root.querySelectorAll('input[name=cf-pick]').forEach((r) => r.addEventListener('change', showPick));
     root.querySelector('[data-cf=retake]').addEventListener('click', onAbort);
     root.querySelector('[data-cf=none]').addEventListener('click', () => done(resolve, null));
     okBtn.addEventListener('click', () => {
@@ -85,6 +125,7 @@ export function confirmCandidates(candidates, { clues = {}, photo = null, signal
       if (v == null) return;
       done(resolve, list[+v]);
     });
-    (root.querySelector('input[name=cf-pick]:checked') || root.querySelector('input[name=cf-pick]') || okBtn).focus();
+    showPick();
+    (root.querySelector('input[name=cf-pick]:checked') || root.querySelector('input[name=cf-pick]') || root.querySelector('[data-cf=none]')).focus();
   });
 }

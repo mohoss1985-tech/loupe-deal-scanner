@@ -301,6 +301,18 @@ export function createOverlay(stageEl) {
         boxes.appendChild(el);
         n++;
       });
+      // the "Check this one" flag must never cover another piece's number tag (audit P1-6)
+      requestAnimationFrame(() => {
+        const best = boxes.querySelector('.ov-t.best');
+        const flag = best?.querySelector('.ov-flag');
+        if (!flag) return;
+        const hit = (r, s) => r.left < s.right && r.right > s.left && r.top < s.bottom && r.bottom > s.top;
+        const others = [...boxes.querySelectorAll('.ov-t:not(.best) .ov-tag')].map((t) => t.getBoundingClientRect());
+        if (others.some((o) => hit(flag.getBoundingClientRect(), o))) {
+          best.classList.toggle('flag-below');
+          if (others.some((o) => hit(flag.getBoundingClientRect(), o))) best.classList.add('flag-inside');
+        }
+      });
     },
 
     /** Highlights pin i (from a sheet row tap) and dims the others. */

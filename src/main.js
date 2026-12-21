@@ -6,13 +6,14 @@ import { loadSettings, saveSettings } from './lib/settings.js';
 import { recordScan, logFeedback } from './lib/stats.js';
 import { pickEngine, engineStatus } from './engine/index.js';
 import { createDemoEngine, demoImageBlob, DEMO_ITEMS } from './engine/demo.js';
+import { DEMO_IMG } from './assets/demo/images.js';
 import { initStore } from './store.js';
 import { canLiveCamera, startCamera, fileFallback } from './ui/camera.js';
 import { createOverlay } from './ui/overlay.js';
 import { createHud, uiIcon, uiMoney, uiVibrate } from './ui/hud.js';
 import { createSheet, sheetCurSymbol } from './ui/sheet.js';
 import { confirmCandidates } from './ui/confirm.js';
-import { renderSettings } from './ui/settings.js';
+import { renderSettings, LOUPE_VERSION } from './ui/settings.js';
 import { renderCollection } from './ui/collection.js';
 
 globalThis.TARGET ??= 'pages';
@@ -28,6 +29,14 @@ const MN_STAGE_TEXT = {
 const MN_KIND_LABEL = { watch: 'Watch', banknote: 'Banknote', coin: 'Coin', auto: 'Not sure' };
 const MN_HINT = { single: 'Point at one piece and tap', tray: 'Fit the whole tray in the frame' };
 const MN_FIRSTRUN_KEY = 'loupe.firstrun.v1';
+const MN_KIND_MIGRATED = 'loupe.kind.v21';      // v2.1: the item type defaults to "Not sure" (auto), not Watch
+/** The 3 bench samples (real demo pieces from engine/demo.js). */
+const MN_SAMPLES = [
+  { id: 'ruhla', label: 'Ruhla watch', full: 'Ruhla Eurochron service watch' },
+  { id: 'note', label: '$1 note, 1957', full: 'US $1 Silver Certificate 1957' },
+  { id: 'coin', label: 'Morgan dollar', full: 'Morgan silver dollar 1921' },
+];
+const MN_PRECISE_OFFLINE = 'Precise engine offline right now. Try the demo, or Loupe inside Claude.';
 const MN_PARAMS = new URLSearchParams(location.search);
 const MN_REDUCED = matchMedia('(prefers-reduced-motion: reduce)');
 
@@ -89,8 +98,20 @@ function mnApplyTheme() {
 
 function mnRefreshEngine() {
   mn.engine = pickEngine(mn.settings);
-  mnEl('demoBadge').hidden = mn.engine.id !== 'demo';
+  mnBadge(mn.engine.id === 'demo');
 }
+
+/** The precise Worker is unreachable (no network, not deployed, 404/5xx from the edge). */
+function mnPreciseDown(eng, e) {
+  return eng.id === 'precise' && (e.code === 'network' || e.code === 'cors' || (e.code === 'bad_output' && /refused the request \((404|5\d\d)\)/.test(e.message || '')));
+}
+
+function mnBadge(on) { mnEl('demoBadge').hidden = !on; }
+
+/** Samples always run on the demo engine, without switching the user's real engine (fixes the demo dead end). */
+let mnDemoEng = null;
+function mnDemo() { return mn.engine.id === 'demo' ? mn.engine : (mnDemoEng ??= createDemoEngine(mn.settings)); }
+const mnIsDemo = () => mn.engine.id === 'demo';
 
 function mnSetStatus(text) {
   const s = mnEl('status');
@@ -141,24 +162,43 @@ function mnClearStill() {
   mnEl('frame').style.removeProperty('--ar');
 }
 
+function mnSamplesHtml(cls = 'samples') {
+  return `<div class="${cls}" role="group" aria-labelledby="${cls}-t">
+    <p class="samples-t" id="${cls}-t">No piece to hand? Try a sample</p>
+    <div class="samples-row">${MN_SAMPLES.map((x) => `<button type="button" class="sample" data-sample="${x.id}" aria-label="Try a sample: ${esc(x.full)}">
+      <img src="${DEMO_IMG[x.id] || ''}" alt="" width="72" height="72" decoding="async"><span>${esc(x.label)}</span></button>`).join('')}</div>
+  </div>`;
+}
+
+/** Home "bench": brass reticle, one primary action, 3 samples. Replaces the v1 lens (audit P0-2). */
 function mnLens(kind) {
   const w = mnEl('lenswrap');
-  const isDemo = mn.engine?.id === 'demo';
-  const camIcon = uiIcon('camera');
-  let html;
-  if (kind === 'lens-denied') {
-    html = `<div class="lens" role="group" aria-label="Camera is off"><div class="lens-in">${uiIcon('camera-off')}
-      <b>Camera is off for this site.</b>
-      <p>Allow the camera in your browser's site settings, then reload.</p>
-      <div class="row"><button type="button" class="btn brass sm" data-lens="photos">Choose photos</button><button type="button" class="btn sm" data-lens="demo">Try demo</button></div></div></div>`;
+  const artifact = TARGET === 'artifact';
+  let glyph = 'camera', title = 'Photo of one piece', sub = 'Front first, then the back. Up to 4 photos.', act = 'photos', label = 'Choose photos', second = '';
+  if (mnIsDemo()) {
+    glyph = 'scan'; title = 'Sample mode'; act = 'demo'; label = 'Scan a sample';
+    sub = artifact ? "This copy can't read your own photos. Open Loupe inside Claude to scan yours."
+      : 'See how Loupe works on real sample pieces. To scan your own, switch to Precise in Settings.';
+    second = artifact ? '' : '<a class="btn ghost" href="#settings">Settings</a>';
+  } else if (kind === 'lens-denied') {
+    glyph = 'camera-off'; title = 'Camera is off for this site';
+    sub = "Allow it in your browser's site settings and reload, or choose photos instead.";
   } else if (kind === 'lens-artifact') {
-    html = `<button type="button" class="lens" data-lens="capture"><span class="lens-in">${camIcon}<b>Tap to take a photo</b><p>Opens your camera on a phone</p></span></button>`;
-  } else if (isDemo) {
-    html = `<button type="button" class="lens" data-lens="demo"><span class="lens-in">${uiIcon('search')}<b>Tap to scan a sample</b><p>Demo, sample results. Or choose your own photos below.</p></span></button>`;
-  } else {
-    html = `<button type="button" class="lens" data-lens="photos"><span class="lens-in">${camIcon}<b>${kind === 'lens-nocam-found' ? 'No camera found.' : 'Choose photos'}</b><p>Up to 4 photos of one piece: front, back, details.</p></span></button>`;
+    act = 'capture'; label = 'Take a photo';
+    sub = mn.engine.id === 'claude' ? 'Front first, then the back. Free inside Claude.' : sub;
+  } else if (kind === 'lens-nocam-found') {
+    title = 'No camera found'; sub = 'Choose photos of one piece instead: front first, then the back.';
   }
-  w.innerHTML = html;
+  w.innerHTML = `<div class="bench">
+    <div class="bench-frame" role="group" aria-labelledby="bench-t">
+      <i class="bk tl" aria-hidden="true"></i><i class="bk tr" aria-hidden="true"></i><i class="bk bl" aria-hidden="true"></i><i class="bk br" aria-hidden="true"></i>
+      <span class="bench-glyph">${uiIcon(glyph)}</span>
+      <h2 class="bench-t" id="bench-t">${esc(title)}</h2>
+      <p class="bench-s">${esc(sub)}</p>
+      <div class="bench-acts"><button type="button" class="btn brass lg" data-lens="${act}">${uiIcon(act === 'demo' ? 'search' : act === 'capture' ? 'camera' : 'image', 'b')}${esc(label)}</button>${second}</div>
+    </div>
+    ${mnSamplesHtml()}
+  </div>`;
   w.hidden = false;
   w.querySelectorAll('[data-lens]').forEach((b) => b.addEventListener('click', () => {
     const a = b.dataset.lens;
@@ -166,6 +206,24 @@ function mnLens(kind) {
     else if (a === 'photos') mnEl('galIn').click();
     else if (a === 'demo') mnTryDemo();
   }));
+  mnFirstRun();
+}
+
+/** Engine-aware dock row (audit P0-1, P0-3). Only on the live camera; the bench carries its own copy. */
+function mnFirstRun() {
+  const fr = mnEl('firstrun');
+  let seen = false;
+  try { seen = !!localStorage.getItem(MN_FIRSTRUN_KEY); } catch {}
+  const live = mn.camState === 'live' && (mn.route === 'camera' || mn.route === 'tray');
+  if (live && mnIsDemo()) {
+    fr.innerHTML = `<p><b>Sample mode.</b> The shutter scans a sample. Your own photos need the Precise engine.</p><a class="btn sm" href="#settings">Settings</a>`;
+    fr.hidden = false;
+  } else if (live && !seen && mn.mode === 'single') {
+    fr.innerHTML = `<p>No piece to hand?</p><div class="minisamples">${MN_SAMPLES.map((x) => `<button type="button" class="sample mini" data-sample="${x.id}" aria-label="Try a sample: ${esc(x.full)}"><img src="${DEMO_IMG[x.id] || ''}" alt="" width="44" height="44"></button>`).join('')}</div>`;
+    fr.hidden = false;
+  } else { fr.hidden = true; fr.innerHTML = ''; }
+  mnEl('hint').textContent = live && mnIsDemo() ? 'Tap the shutter for a sample' : MN_HINT[mn.mode];
+  mnShutterLabel();
 }
 
 async function mnStartStage() {
@@ -173,13 +231,14 @@ async function mnStartStage() {
   if (MN_PARAMS.get('cam') === 'denied') { mn.camState = 'lens-denied'; mnLens(mn.camState); return; }
   if (TARGET === 'artifact') { mn.camState = 'lens-artifact'; mnLens(mn.camState); return; }
   if (!canLiveCamera()) { mn.camState = 'lens-nocam'; mnLens(mn.camState); return; }
-  if (mn.cam) { mnEl('video').hidden = false; mnEl('lenswrap').hidden = true; return; }
+  if (mn.cam) { mnEl('video').hidden = false; mnEl('lenswrap').hidden = true; mnFirstRun(); return; }
   try {
     const v = mnEl('video');
     v.hidden = false;
     mnEl('lenswrap').hidden = true;
     mn.cam = await startCamera(v, { onError: mnCamError });
     mn.camState = 'live';
+    mnFirstRun();
   } catch (err) { mnCamError(err); }
 }
 
@@ -213,11 +272,14 @@ function mnRenderThumbs() {
 
 function mnShutterLabel() {
   const n = mn.staged.length;
-  mnEl('shutterCore').textContent = n ? String(n) : '';
-  mnEl('shutter').setAttribute('aria-label', n ? `Scan ${n} photo${n > 1 ? 's' : ''}` : (mn.mode === 'tray' ? 'Scan tray' : 'Scan'));
+  const sample = !n && mnIsDemo();
+  mnEl('shutterCore').textContent = n ? String(n) : (sample ? 'Sample' : '');
+  mnEl('shutter').classList.toggle('sample', sample);
+  mnEl('shutter').setAttribute('aria-label', n ? `Scan ${n} photo${n > 1 ? 's' : ''}` : sample ? (mn.mode === 'tray' ? 'Scan the sample tray' : 'Scan a sample') : (mn.mode === 'tray' ? 'Scan tray' : 'Scan'));
 }
 
 async function mnAddFiles(files, scanNow) {
+  if (mnIsDemo()) return mnDemoOwnPhoto();
   for (const f of files) {
     if (mn.staged.length >= 4) { mnToast('Up to 4 photos per piece.'); break; }
     try {
@@ -234,13 +296,13 @@ function mnSetMode(m) {
   mnEl('segSingle').setAttribute('aria-pressed', String(m === 'single'));
   mnEl('segTray').setAttribute('aria-pressed', String(m === 'tray'));
   mnEl('hint').textContent = MN_HINT[m];
-  mnShutterLabel();
+  mnFirstRun();
 }
 
 function mnSetKind(k) {
   mn.settings.kind = k;
   saveSettings(mn.settings);
-  mnEl('modeLabel').textContent = MN_KIND_LABEL[k] || 'Watch';
+  mnEl('modeLabel').textContent = MN_KIND_LABEL[k] || 'Not sure';
   document.querySelectorAll('#modeMenu [data-kind]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.kind === k)));
 }
 
@@ -255,10 +317,9 @@ function mnDockScanning(on) {
 }
 
 /* ---------------- scanning ---------------- */
-function mnOpts(extra = {}) {
-  const demo = mn.engine.id === 'demo';
+function mnOpts(extra = {}, demo = mnIsDemo()) {
   return {
-    kind: mn.settings.kind || 'watch',
+    kind: mn.settings.kind || 'auto',
     currency: mn.settings.currency,
     market: mn.settings.market,
     notes: mn.notes,
@@ -274,7 +335,8 @@ function mnOpts(extra = {}) {
 // Demo mode only knows its sample pieces. Never pretend to identify the user's own photo.
 function mnDemoOwnPhoto() {
   mnClearStaged();
-  mnToast("Demo mode only shows sample pieces, it can't read your photo. Add a free key in Settings to scan your own item.", { action: 'Settings', onAction: () => { location.hash = '#settings'; }, ms: 8000 });
+  if (TARGET === 'artifact') { mnToast("Sample mode can't read your own photos. Open Loupe inside Claude to scan yours.", { ms: 8000 }); return; }
+  mnToast("Sample mode can't read your own photos. Switch to the Precise engine in Settings.", { action: 'Settings', onAction: () => { location.hash = '#settings'; }, ms: 8000 });
 }
 
 async function mnShutter() {
@@ -282,7 +344,7 @@ async function mnShutter() {
   const demo = mn.engine.id === 'demo';
   if (mn.mode === 'tray') {
     let blob = mn.staged[0]?.blob;
-    if (!blob && mn.cam) { mnFlash(); blob = await mn.cam.capture(); }
+    if (!blob && mn.cam && !demo) { mnFlash(); blob = await mn.cam.capture(); }
     if (blob && demo) return mnDemoOwnPhoto();
     if (!blob && demo) blob = await demoImageBlob('tray');
     if (!blob) { mnEl('capIn').click(); return; }
@@ -294,11 +356,11 @@ async function mnShutter() {
     mnClearStaged(false);
     return mnScan(blobs, {});
   }
+  if (demo) return mnDemoScan();
   if (mn.cam) {
     mnFlash();
     try { const b = await mn.cam.capture(); return mnScan([await shrink(b, 1400)], {}); } catch { mnToast("Couldn't take the photo. Try again."); return; }
   }
-  if (demo) return mnDemoScan();
   mnEl('capIn').click();
 }
 
@@ -316,19 +378,14 @@ async function mnDemoScan(demoId, extra = {}) {
 mnDemoScan.i = 0;
 
 function mnTryDemo() {
-  if (mn.engine.id !== 'demo') {
-    mn.engine = createDemoEngine(mn.settings);
-    mnEl('demoBadge').hidden = false;
-  }
   mnDismissFirstRun();
-  if (mn.mode === 'tray') return mnShutter();
+  if (mn.mode === 'tray') return demoImageBlob('tray').then((b) => mnScanTray(b, { sample: true }));
   return mnDemoScan();
 }
 
 function mnDismissFirstRun() {
-  mnEl('firstrun').hidden = true;
-  mnEl('hint').textContent = MN_HINT[mn.mode];
   try { localStorage.setItem(MN_FIRSTRUN_KEY, '1'); } catch {}
+  if (!mnIsDemo()) { mnEl('firstrun').hidden = true; }
 }
 
 function mnPushRoute(r) {
@@ -342,7 +399,12 @@ async function mnScan(blobs, { demoId, fromTray = false } = {}) {
   mn.scan?.abort();
   const ctrl = new AbortController();
   mn.scan = ctrl;
-  if (mn.engine.id === 'demo' && !demoId) { mn.scan = null; return mnDemoOwnPhoto(); }
+  if (mnIsDemo() && !demoId) { mn.scan = null; return mnDemoOwnPhoto(); }
+  const eng = demoId ? mnDemo() : mn.engine;
+  const sample = eng.id === 'demo';
+  // a sample's asking price never leaks into a real scan (audit P1-2)
+  if (!sample && mn.askAuto) { mn.ask = null; mn.askAuto = false; mnSyncAskField(); }
+  mnBadge(sample);
   mn.retry = () => mnScan(blobs, { demoId, fromTray });
   mnDismissFirstRun();
   if (!fromTray) mnSetMode('single');
@@ -356,16 +418,16 @@ async function mnScan(blobs, { demoId, fromTray = false } = {}) {
   mn.overlay.clear();
   mn.overlay.reticle('scanning');
   mn.hud.reset();
-  mn.hud.stage('start', mn.engine.id === 'demo' && (mn.ask == null || mn.askAuto) ? {} : { ask: mn.ask, currency: mn.settings.currency });
+  mn.hud.stage('start', sample && (mn.ask == null || mn.askAuto) ? {} : { ask: mn.ask, currency: mn.settings.currency });
   mn.sheet.hide();
-  if (matchMedia('(min-width: 960px)').matches) mn.sheet.idle(`<p class="muted">Working on it. The verdict lands here.</p>`);
+  if (matchMedia('(min-width: 960px)').matches) mn.sheet.idle(`<div class="idle-wait"><p class="sec-title">Reading the piece…</p><p class="muted">The verdict lands here.</p></div>`);
   mnDockScanning(true);
   mnSetStatus(MN_STAGE_TEXT.start);
 
   const t0 = performance.now();
   let tFirst = null;
   try {
-    const a = await mn.engine.appraise(blobs, mnOpts({ signal: ctrl.signal, demoId }), (stage, p) => {
+    const a = await eng.appraise(blobs, mnOpts({ signal: ctrl.signal, demoId }, sample), (stage, p) => {
       if (ctrl.signal.aborted || mn.scan !== ctrl) return;
       if (tFirst == null) tFirst = performance.now() - t0;
       mn.hud.stage(stage, p);
@@ -375,13 +437,13 @@ async function mnScan(blobs, { demoId, fromTray = false } = {}) {
       mnSetStatus(MN_STAGE_TEXT[stage]);
     });
     if (mn.scan !== ctrl) return;
-    if (mn.engine.id === 'demo' && (mn.ask == null || mn.askAuto) && a.ask != null) { mn.ask = a.ask; mn.askAuto = true; mnSyncAskField(); }
+    if (sample && (mn.ask == null || mn.askAuto) && a.ask != null) { mn.ask = a.ask; mn.askAuto = true; mnSyncAskField(); }
     const deal = computeDeal(a, mn.settings.deal);
     a.deal = deal;
     a.notes = mn.notes || null;
     mn.last = { a, deal, blob: blobs[0], fromTray, saved: false, demoId };
     // fill any overlay pieces an engine without staged callbacks skipped
-    if (a.item_box) mn.overlay.reticle('locked', a.item_box);
+    mn.overlay.reticle(a.item_box ? 'locked' : 'idle', a.item_box || undefined); // never leave the scan line sweeping
     if (a.checks?.length) mn.overlay.checks(a.checks, (i) => { mn.sheet.focusCheck(i); mn.overlay.focusCheck(i); });
     if (a.item_box && a.value_mid != null) mn.overlay.priceTag(a.item_box, '≈ ' + uiMoney(a.value_mid, a.currency));
     mn.hud.verdict(deal, a);
@@ -396,6 +458,7 @@ async function mnScan(blobs, { demoId, fromTray = false } = {}) {
     const e = err instanceof LoupeError ? err : new LoupeError(err?.code || 'network', err?.message);
     if (e.code === 'aborted') { mn.scan = null; return; }
     mn.overlay.reticle('idle');
+    if (mnPreciseDown(eng, e)) e.uiText = MN_PRECISE_OFFLINE;
     mn.hud.error(e, () => mn.retry?.());
     if (e.code === 'no_key') mnToast('Add a key in Settings, or use the demo.', { action: 'Settings', onAction: () => { location.hash = '#settings'; } });
   } finally {
@@ -403,11 +466,13 @@ async function mnScan(blobs, { demoId, fromTray = false } = {}) {
   }
 }
 
-async function mnScanTray(blob) {
+async function mnScanTray(blob, { sample = mnIsDemo() } = {}) {
   mn.scan?.abort();
   const ctrl = new AbortController();
   mn.scan = ctrl;
-  mn.retry = () => mnScanTray(blob);
+  const eng = sample ? mnDemo() : mn.engine;
+  mnBadge(sample);
+  mn.retry = () => mnScanTray(blob, { sample });
   mnDismissFirstRun();
   mnFlash();
   mnPushRoute('tray');
@@ -425,16 +490,17 @@ async function mnScanTray(blob) {
   mnDockScanning(true);
   mnSetStatus(MN_STAGE_TEXT.start);
   try {
-    const tray = await mn.engine.scanTray(blob, mnOpts({ signal: ctrl.signal }));
+    const tray = await eng.scanTray(blob, mnOpts({ signal: ctrl.signal }, sample));
     if (mn.scan !== ctrl) return;
-    mn.tray = { tray, blob };
+    mn.tray = { tray, blob, sample };
     mnRenderTray();
   } catch (err) {
     if (mn.scan !== ctrl) return;
     const e = err instanceof LoupeError ? err : new LoupeError(err?.code || 'network', err?.message);
     if (e.code === 'aborted') return;
     pill.innerHTML = '';
-    pill.textContent = e.code === 'rate_limited' ? `Free limit reached. Try again in ${e.retryAfter || 40} s.` : (e.message || "Couldn't reach the engine. Check your connection.");
+    if (mnPreciseDown(eng, e)) e.uiText = MN_PRECISE_OFFLINE;
+    pill.textContent = e.code === 'rate_limited' ? `Free limit reached. Try again in ${e.retryAfter || 40} s.` : (e.uiText || e.message || "Couldn't reach the engine. Check your connection.");
     mn.hud.reset();
     mn.hud.error(e, () => mn.retry?.());
     mnEl('stage').classList.add('hashud');
@@ -449,7 +515,8 @@ function mnRenderTray() {
   const { tray } = mn.tray;
   const pill = mnEl('pill');
   pill.hidden = false;
-  const sum = tray.items.length ? (/^market scan/i.test(tray.summary) ? tray.summary : 'Market scan · ' + tray.summary) : 'No pieces found. Move closer and try again.';
+  const best = tray.items.find((x) => x.best);
+  const sum = tray.items.length ? `${tray.items.length} piece${tray.items.length > 1 ? 's' : ''}${best ? ` · best: #${best.label}` : ''}` : 'No pieces found. Move closer and try again.';
   pill.textContent = sum;
   mn.overlay.reticle('idle');
   mn.overlay.tray(tray, mnPickTray);
@@ -458,14 +525,14 @@ function mnRenderTray() {
 
 async function mnPickTray(item) {
   if (!item || !mn.tray) return;
-  if (mn.engine.id === 'demo' && !item.demo_id) {
+  if (mn.tray.sample && !item.demo_id) {
     const best = mn.tray.tray.items.find((x) => x.demo_id);
     mnToast(`In the demo only piece ${best?.label || 5} has a full scan. Add a key in Settings for the rest.`, { ms: 4500 });
     return;
   }
   let crop = mn.tray.blob;
   try { crop = await cropBox(mn.tray.blob, item.box_2d); } catch {}
-  if (mn.engine.id === 'demo') { mn.ask = null; mn.askAuto = true; }
+  if (mn.tray.sample) { mn.ask = null; mn.askAuto = true; }
   mnScan([crop], { demoId: item.demo_id || undefined, fromTray: true });
 }
 
@@ -497,16 +564,36 @@ function mnGoCamera(push = true) {
   mnDockScanning(false);
   mnEl('pill').hidden = true;
   mnEl('hint').hidden = false;
+  mnEl('hint').textContent = MN_HINT[mn.mode];
+  mnBadge(mnIsDemo());
+  if (mn.askAuto) { mn.ask = null; mn.askAuto = false; mnSyncAskField(); }
   if (push) mnPushRoute(mn.mode === 'tray' ? 'tray' : 'camera');
   mnDesktopIdle();
   mnStartStage();
 }
 
 function mnDesktopIdle() {
-  mn.sheet.idle(`<div style="max-width:280px;margin:0 auto">
-    <p class="sec-title" style="font-size:26px">The verdict lands here</p>
-    <p class="muted" style="margin-top:8px">Scan one piece, add the asking price, and Loupe tells you BUY, NEGOTIATE or PASS, with the most you should pay.</p>
-    <p class="disc" style="margin-top:16px">Estimate, not an appraisal. Check sold listings before big buys.</p></div>`);
+  const recent = mn.store ? mn.store.list().slice(0, 3) : [];
+  const precise = mn.engine?.id === 'precise';
+  mn.sheet.idle(`<div class="idle">
+    <h2 class="idle-t">How Loupe works</h2>
+    <ol class="steps">
+      <li><b>Photograph one piece</b><span>Front first, then the back. Add the asking price if you know it.</span></li>
+      <li><b>${precise ? 'Confirm the match' : 'Loupe reads it'}</b><span>${precise ? 'Pick the right catalogue entry. Prices are looked up only after you confirm.' : 'Identification, originality checks and condition, stage by stage.'}</span></li>
+      <li><b>Get the verdict</b><span>BUY, NEGOTIATE or PASS, with the most you should pay and where the price comes from.</span></li>
+    </ol>
+    ${mnSamplesHtml('samples idle-samples')}
+    ${recent.length ? `<div class="idle-recent"><h3>Recently saved</h3><ul>${recent.map((r) => `<li><button type="button" data-open="${esc(r.id)}">${r.thumb ? `<img src="${esc(r.thumb)}" alt="" width="44" height="44">` : '<span class="ph" aria-hidden="true"></span>'}<span><b>${esc(r.name || 'Unidentified piece')}</b><small>${esc(r.deal?.verdict ? ({ BUY: 'BUY', NEGOTIATE: 'NEGOTIATE', PASS: 'PASS', CANT_TELL: "CAN'T TELL" })[r.deal.verdict] : 'No verdict')}</small></span></button></li>`).join('')}</ul></div>` : ''}
+    <p class="disc">Estimate, not an appraisal. Check sold listings before big buys.</p>
+  </div>`);
+}
+
+/** Sample buttons anywhere (bench, dock, desktop panel). */
+function mnSampleScan(id) {
+  mnDismissFirstRun();
+  mnSetMode('single');
+  mn.ask = null; mn.askAuto = true;
+  mnDemoScan(id);
 }
 
 /* ---------------- sheet events ---------------- */
@@ -527,7 +614,7 @@ function mnWireSheet(root) {
   });
   root.addEventListener('loupe:notes', (e) => { mn.notes = e.detail.notes; mnEl('dockNotes').value = mn.notes; if (mn.last) mn.last.a.notes = mn.notes; });
   root.addEventListener('loupe:check', (e) => mn.overlay.focusCheck(e.detail.i));
-  root.addEventListener('loupe:again', () => { mn.last = null; if (mn.engine.id === 'demo' && mn.askAuto) { mn.ask = null; mnSyncAskField(); } mnSetMode('single'); mnGoCamera(); });
+  root.addEventListener('loupe:again', () => { mn.last = null; if (mn.askAuto) { mn.ask = null; mn.askAuto = false; mnSyncAskField(); } mnSetMode('single'); mnGoCamera(); });
   root.addEventListener('loupe:backtray', () => { if (!mn.tray) return; mnPushRoute('tray'); mnSetMode('tray'); mnShowTrayView(); });
   root.addEventListener('loupe:save', async (e) => {
     const L = mn.last; const btn = e.detail.button;
@@ -598,6 +685,7 @@ function mnRoute() {
 
   if (r === 'collection' || r === 'settings') {
     mnStopCamera();
+    if (prev !== r) mnEl('toasts').innerHTML = '';
     if (r === 'collection') {
       mnCollection?.destroy?.();
       mnCollection = renderCollection(mnEl('view-collection'), mn.store, { onOpen: mnOpenSaved });
@@ -612,7 +700,7 @@ function mnRoute() {
   if (r === 'result') {
     if (mn.scan) return;
     if (mn.last) { mnRestoreResult(); return; }
-    if (mn.engine.id === 'demo') { mnSetMode('single'); mnDemoScan(); return; }
+    if (mnIsDemo()) { mnSetMode('single'); mnDemoScan(); return; }
     location.replace('#camera');
     return;
   }
@@ -620,7 +708,7 @@ function mnRoute() {
     mnSetMode('tray');
     if (mn.tray) { mnShowTrayView(); return; }
     mnGoCamera(false);
-    if (mn.engine.id === 'demo' && prev !== 'tray') demoImageBlob('tray').then((b) => { if (mn.route === 'tray' && !mn.tray && !mn.scan) mnScanTray(b); });
+    if (mnIsDemo() && prev !== 'tray') demoImageBlob('tray').then((b) => { if (mn.route === 'tray' && !mn.tray && !mn.scan) mnScanTray(b); });
     return;
   }
   // camera
@@ -640,7 +728,7 @@ function mnSettingsChanged(s) {
   mnApplyTheme();
   mnRefreshEngine();
   mnSyncAskField();
-  if (prevEngine !== mn.engine.id && mn.route === 'camera') mnLens(mn.camState);
+  if (prevEngine !== mn.engine.id) { mnDesktopIdle(); if (mn.camState !== 'live') mnLens(mn.camState); else mnFirstRun(); }
 }
 
 function mnUpdateCount() {
@@ -651,10 +739,51 @@ function mnUpdateCount() {
   mnEl('colBtn').setAttribute('aria-label', `Collection, ${n} saved`);
 }
 
+/* ---------------- localhost preview of the precise flow ----------------
+   ?preview=precise renders the picker and the catalogue result with the German 20 cent figures that
+   research/wave2-P.md verified live (2004 D: G–XF €0.20, AU €0.50, UNC €0.80). Pictures are drawn
+   placeholders, labelled as such. Never active outside localhost. */
+function mnPreviewEngine() {
+  const svg = (t, fill) => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><rect width="120" height="120" fill="#2a1a1d"/><circle cx="60" cy="60" r="46" fill="${fill}" stroke="#8a6a1f" stroke-width="3"/><text x="60" y="66" font-family="Inter,sans-serif" font-size="16" font-weight="700" text-anchor="middle" fill="#2a1a05">${t}</text></svg>`);
+  const cands = [
+    { id: 1, title: '20 Euro Cents (1st map)', issuer: 'Germany, Federal Republic of', min_year: 2002, max_year: 2006, object_type: 'Standard circulation coin', score: 0.93, match: 'Strong match', url: 'https://en.numista.com/', obverse_thumbnail: svg('20 c', '#d8b25a'), reverse_thumbnail: svg('Gate', '#d8b25a') },
+    { id: 2, title: '50 Euro Cents (1st map)', issuer: 'Germany, Federal Republic of', min_year: 2002, max_year: 2006, object_type: 'Standard circulation coin', score: 0.88, match: 'Possible', url: 'https://en.numista.com/', obverse_thumbnail: svg('50 c', '#d8b25a'), reverse_thumbnail: svg('Gate', '#d8b25a') },
+    { id: 3, title: '10 Euro Cents (1st map)', issuer: 'Germany, Federal Republic of', min_year: 2002, max_year: 2006, object_type: 'Standard circulation coin', score: 0.55, match: 'Weak match', url: 'https://en.numista.com/', obverse_thumbnail: svg('10 c', '#d8b25a'), reverse_thumbnail: null },
+  ];
+  return {
+    id: 'precise', label: 'Precise (preview)',
+    async appraise(blobs, opts, onStage) {
+      if (MN_PARAMS.get('fail') === 'network') throw new LoupeError('cors');
+      const pick = await opts.confirm(cands, { clues: { denomination: '20 euro cent', country: 'Germany', year: '2004' }, photo: blobs[0], hidden: false });
+      const c = pick || null;
+      const prices = ['g', 'vg', 'f', 'vf', 'xf'].map((g) => ({ grade: g, price: 0.2 })).concat([{ grade: 'au', price: 0.5 }, { grade: 'unc', price: 0.8 }]);
+      const a = {
+        id: 'preview-' + Date.now(), engine: 'precise', category: 'coin', currency: 'EUR', ask: opts.ask ?? null,
+        name: c ? `${c.title}, ${c.issuer}, 2004` : 'Unidentified piece', origin: c?.issuer || 'Germany', year_or_period: '2004',
+        confidence: c ? 'high' : 'low', confidence_pct: c ? 90 : 30, checks: [], condition_grade: 'Very Fine (VF)',
+        value_low: c ? 0.2 : null, value_mid: c ? 0.2 : null, value_high: c ? 0.2 : null,
+        summary: c ? 'Face value: €0.20. Everyday circulation coin, worth its face value. Check the year and mint mark for rare issues.' : 'You did not pick a catalogue match, so no price is shown. Try another photo of both sides.',
+        negotiation_hint: c ? "Don't pay more than face value (€0.20)." : null,
+        sources: c ? [{ title: 'Numista (preview)', url: c.url }] : [],
+        price_basis: c ? 'face_value' : 'none',
+        face_value: c ? { value: 0.2, currency: 'EUR' } : null,
+        catalogue: c ? { title: c.title, issuer: c.issuer, url: c.url, obverse_thumbnail: c.obverse_thumbnail, reverse_thumbnail: c.reverse_thumbnail, composition: 'Nordic gold', issue: { year: 2004 }, grade: 'vf' } : null,
+        grade_prices: c ? { currency: 'EUR', prices, grade: 'vf' } : null,
+        comps: null, comps_status: 'not_configured',
+      };
+      onStage('identify', { name: a.name, origin: a.origin, year_or_period: a.year_or_period, currency: 'EUR' });
+      onStage('resale', { value_low: a.value_low, value_mid: a.value_mid, value_high: a.value_high, currency: 'EUR' });
+      return a;
+    },
+    scanTray() { throw new LoupeError('bad_output', 'Tray is not in the preview.'); },
+  };
+}
+
 /* ---------------- boot ---------------- */
 async function mnBoot() {
   mnApplyTheme();
   mnRefreshEngine();
+  if (MN_PARAMS.get('preview') === 'precise' && /^(localhost|127\.0\.0\.1)$/.test(location.hostname)) mn.engine = mnPreviewEngine();
   mnEl('setBtn').innerHTML = uiIcon('settings');
   mn.hud = createHud(mnEl('hud'));
   mn.hud.hide();
@@ -663,9 +792,14 @@ async function mnBoot() {
   mnWireSheet(mnEl('sheet'));
   mnWireSheet(mnEl('hud'));
   mnEl('hud').addEventListener('loupe:usedemo', () => {
-    mn.engine = createDemoEngine(mn.settings);
-    mnEl('demoBadge').hidden = false;
-    if (mn.route === 'tray') demoImageBlob('tray').then(mnScanTray); else mnDemoScan();
+    if (mn.route === 'tray') demoImageBlob('tray').then((b) => mnScanTray(b, { sample: true })); else mnSampleScan();
+  });
+  // sample thumbnails live on the bench, in the dock and in the desktop panel
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-sample]');
+    if (b) { mnSampleScan(b.dataset.sample); return; }
+    const o = e.target.closest('#sheet [data-open]');
+    if (o) { const row = mn.store.list().find((r) => r.id === o.dataset.open); if (row) mnOpenSaved(row); }
   });
   mnEl('hud').addEventListener('loupe:needask', () => {
     mn.sheet.snap('peek');
@@ -673,13 +807,17 @@ async function mnBoot() {
   });
 
   mn.store = await initStore();
-  mn.store.onChange(mnUpdateCount);
+  mn.store.onChange(() => { mnUpdateCount(); if (mn.route === 'camera') mnDesktopIdle(); });
   mnUpdateCount();
 
   // dock
-  mnSetKind(mn.settings.kind || 'watch');
+  let migrated = false;
+  try { migrated = !!localStorage.getItem(MN_KIND_MIGRATED); localStorage.setItem(MN_KIND_MIGRATED, '1'); } catch {}
+  if (!migrated && mn.settings.kind === 'watch') mn.settings.kind = 'auto';
+  mnSetKind(mn.settings.kind || 'auto');
   mnSyncAskField();
   mnEl('ask').addEventListener('input', (e) => { mn.ask = mnParseAsk(e.target.value); mn.askAuto = false; });
+  mnEl('askField').addEventListener('click', (e) => { if (e.target.id !== 'ask') mnEl('ask').focus(); });
   mnEl('ask').addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.blur(); });
   mnEl('noteBtn').addEventListener('click', () => {
     const r = mnEl('noterow'); r.hidden = !r.hidden;
@@ -691,7 +829,6 @@ async function mnBoot() {
   mnEl('segTray').addEventListener('click', () => { mnSetMode('tray'); mnPushRoute('tray'); mnGoCamera(false); });
   mnEl('shutter').addEventListener('click', () => mnShutter());
   mnEl('cancelBtn').addEventListener('click', () => mnGoCamera());
-  mnEl('tryDemo').addEventListener('click', () => mnTryDemo());
   fileFallback(mnEl('galIn'), (files) => mnAddFiles(files, false));
   fileFallback(mnEl('capIn'), (files) => mnAddFiles(files, true));
 
@@ -712,13 +849,7 @@ async function mnBoot() {
   document.addEventListener('click', (e) => { if (!mm.hidden && !e.target.closest('#modeMenu,#modeBtn')) closeMenu(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !mm.hidden) { closeMenu(); mb.focus(); } });
 
-  // first run
-  let seen = false;
-  try { seen = !!localStorage.getItem(MN_FIRSTRUN_KEY); } catch {}
-  if (!seen) {
-    mnEl('hint').textContent = 'Point at one piece and tap. No key? Try the demo.';
-    if (mn.engine.id !== 'demo') mnEl('firstrun').hidden = false;
-  }
+  document.querySelector('meta[name=version]')?.setAttribute('content', LOUPE_VERSION);
   const dockRO = new ResizeObserver(() => document.documentElement.style.setProperty('--dock-h', mnEl('dock').offsetHeight + 'px'));
   dockRO.observe(mnEl('dock'));
   const hudRO = new ResizeObserver(() => { if (!mnEl('hud').hidden) document.documentElement.style.setProperty('--hud-h', mnEl('hud').offsetHeight + 'px'); });
