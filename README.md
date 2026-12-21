@@ -8,6 +8,8 @@ Camera-first "is this a good deal?" scanner for vintage watches, coins and bankn
 
 ## Why it was built
 
+Loupe started at the flea market. Its author goes there often, and the stalls are full of potentially precious things: old watches, coins, banknotes. Most of the time there is no way to know what a piece is worth, so a good deal walks past, or a bad one gets bought. Loupe was built to close that gap on the spot.
+
 1. **Flea-market flipping.** Spotting underpriced vintage watches, coins and banknotes on the spot and deciding to buy or pass from the asking price, before the seller loses patience.
 2. **AI product-management portfolio piece.** A multimodal AI product built from a viral use case (an "Astra"-style scan demo) and redesigned for a better UX.
 
