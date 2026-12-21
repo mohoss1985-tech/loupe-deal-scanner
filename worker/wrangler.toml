@@ -11,9 +11,9 @@ GEMINI_MODEL = "gemini-3.8-flash"
 # KV cache for catalogue, prices and the eBay token (24 h TTL). Create with:
 #   npx wrangler kv namespace create CACHE   -> paste the id below and uncomment.
 # The Worker runs without it (no cache) if the binding is missing.
-# [[kv_namespaces]]
-# binding = "CACHE"
-# id = "PASTE_KV_NAMESPACE_ID"
+[[kv_namespaces]]
+binding = "CACHE"
+id = "8cdb9e463f0f4a0ca373b59e52f06428"
 
 # Per-IP rate limits (Workers Rate Limiting binding, free). period must be 10 or 60 seconds.
 [[ratelimits]]
