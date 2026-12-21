@@ -1,0 +1,103 @@
+/* Loupe v2: camera and overlays (Builder C). DESIGN_SPEC §3 signature graphics, §6 motion. Loaded after styles.css. */
+
+/* ---------- live video ---------- */
+.stage video.cam-mirror{transform:scaleX(-1)}
+.cam-tools{position:absolute;z-index:3;top:calc(64px + var(--safe-t));right:12px;display:grid;gap:8px}
+.cam-tools .glassbtn{padding:0;width:44px}
+.cam-tools [aria-pressed=true]{background:var(--brass);border-color:var(--brass);color:var(--on-brass)}
+.stage.still .cam-tools,.stage video[hidden] ~ .cam-tools,.stage:has(.lenswrap:not([hidden])) .cam-tools{display:none}
+
+/* ---------- overlay layer (fitted to the photo's rendered rect by overlay.js) ---------- */
+.ov{position:absolute;left:0;top:0;width:100%;height:100%;z-index:10;pointer-events:none;
+  --ok:var(--buy-ink,#8FD9AE);--warn:var(--neg-ink,#F0B45A);--fail:var(--pass-ink,#FF8A7A);--unk:var(--cant-ink,#C9BFC4)}
+.ov-items{position:absolute;inset:0}
+/* no reticle over the v1 lens, or when there is neither video nor photo */
+.stage:has(.lenswrap:not([hidden])) .ov-ret,
+.stage:not(.still) video[hidden] ~ .frame .ov-ret{display:none}
+
+/* ---------- 1. reticle ---------- */
+.ov-ret{position:absolute;z-index:20;left:12%;top:12%;width:76%;height:76%;color:var(--brass);
+  filter:drop-shadow(0 0 1px rgb(0 0 0/.7)) drop-shadow(0 1px 3px rgb(0 0 0/.35));
+  transition:left .22s var(--ease),top .22s var(--ease),width .22s var(--ease),height .22s var(--ease),opacity .2s var(--ease)}
+.ov-ret .c{position:absolute;width:24px;height:24px;border:0 solid currentColor}
+.ov-ret .tl{left:0;top:0;border-left-width:2px;border-top-width:2px;border-top-left-radius:4px}
+.ov-ret .tr{right:0;top:0;border-right-width:2px;border-top-width:2px;border-top-right-radius:4px}
+.ov-ret .bl{left:0;bottom:0;border-left-width:2px;border-bottom-width:2px;border-bottom-left-radius:4px}
+.ov-ret .br{right:0;bottom:0;border-right-width:2px;border-bottom-width:2px;border-bottom-right-radius:4px}
+.ov-ret.idle{animation:ovBreathe 1.2s var(--ease) infinite alternate}
+@keyframes ovBreathe{from{transform:scale(1)}to{transform:scale(1.03)}}
+.ov-ret .scan{position:absolute;left:4px;right:4px;top:0;height:1px;background:var(--brass);opacity:0;
+  box-shadow:0 0 6px 1px rgb(201 162 74/.55)}
+.ov-ret.scanning .scan{animation:ovSweep 1.6s cubic-bezier(.45,0,.55,1) infinite}
+@keyframes ovSweep{0%{top:2%;opacity:0}12%{opacity:1}88%{opacity:1}100%{top:98%;opacity:0}}
+.ov.tray-on .ov-ret{opacity:0}
+/* once pins are on, the brackets frame them quietly */
+.ov.has-pins .ov-ret.locked{color:rgb(201 162 74/.85)}
+
+/* ---------- 3. pinned check markers ---------- */
+.ov-reg{position:absolute;border:1.5px dashed var(--s);border-radius:6px;opacity:.9;
+  animation:ovFade .15s var(--ease) both;transition:background-color .2s var(--ease),opacity .2s var(--ease),border-color .2s var(--ease)}
+.ov-pin{position:absolute;z-index:2;width:24px;height:24px;margin:-12px 0 0 -12px;padding:0;border-radius:50%;
+  transform:translateX(var(--nx,0px));border:2px solid var(--s);background:rgb(26 13 16/.88);color:var(--on-glass,#F3ECE6);
+  font:700 12px/20px var(--f-ui);font-variant-numeric:tabular-nums;text-align:center;pointer-events:auto;cursor:pointer;
+  box-shadow:0 1px 4px rgb(0 0 0/.45);-webkit-tap-highlight-color:transparent;
+  animation:ovPinIn .15s var(--ease) both;transition:background-color .15s var(--ease),color .15s var(--ease)}
+.ov-pin::after{content:"";position:absolute;inset:-10px;border-radius:50%} /* 44px hit area */
+.ov-pin .n{display:block}
+.ov-pin .b{position:absolute;right:-6px;bottom:-6px;width:14px;height:14px;border-radius:50%;background:var(--s);display:grid;place-items:center;
+  box-shadow:0 0 0 1.5px rgb(26 13 16)}
+.ov-pin .b svg{width:9px;height:9px;fill:none;stroke:#1a0b0f;stroke-width:3.2;stroke-linecap:round;stroke-linejoin:round}
+.ov-pin:active{transform:translateX(var(--nx,0px)) scale(.94)}
+.ov-pin:focus-visible{outline:3px solid var(--brass);outline-offset:2px}
+.s-ok{--s:var(--ok)}.s-warn{--s:var(--warn)}.s-fail{--s:var(--fail)}.s-unknown{--s:var(--unk)}
+.ov-pin.on{background:var(--brass);color:var(--on-brass,#2A1A05);border-color:var(--brass)}
+.ov-reg.on{background:rgb(201 162 74/.14);border-style:solid;border-color:var(--brass);opacity:1}
+.ov.focusing .ov-reg:not(.on){opacity:.35}
+.ov.focusing .ov-pin:not(.on){opacity:.7}
+.ov-pin.ping{animation:ovPing .5s var(--ease)}
+@keyframes ovPinIn{from{opacity:0;transform:translateX(var(--nx,0px)) scale(.8)}to{opacity:1;transform:translateX(var(--nx,0px)) scale(1)}}
+@keyframes ovPing{0%{box-shadow:0 0 0 0 rgb(201 162 74/.7)}100%{box-shadow:0 0 0 12px rgb(201 162 74/0)}}
+@keyframes ovFade{from{opacity:0}}
+
+/* ---------- 4. tray tags ---------- */
+.ov-t{position:absolute;border:1px solid var(--glass-edge);box-shadow:0 0 0 1px rgb(26 13 16/.35);border-radius:var(--r-tag);animation:ovFade .2s var(--ease) both}
+.ov-t.low{border-style:dashed;border-color:rgb(201 162 74/.5)}
+.ov-t.best{border:2px solid var(--brass);box-shadow:0 0 0 1px rgb(26 13 16/.5),0 0 24px rgb(201 162 74/.25)}
+.ov-tag{position:absolute;left:-6px;top:-6px;min-width:28px;height:28px;padding:0 8px;border-radius:var(--r-tag);
+  border:1px solid var(--glass-edge);background:var(--glass-solid,rgb(26 13 16/.92));color:var(--on-glass,#F3ECE6);
+  font:700 14px/26px var(--f-ui);font-variant-numeric:tabular-nums;pointer-events:auto;cursor:pointer;
+  box-shadow:0 1px 4px rgb(0 0 0/.45);-webkit-tap-highlight-color:transparent;transition:transform .1s var(--ease)}
+.ov-tag::after{content:"";position:absolute;inset:-8px} /* 44px hit area */
+.ov-tag:active{transform:scale(.97)}
+.ov-tag:focus-visible{outline:3px solid var(--brass);outline-offset:2px}
+.ov-t.best .ov-tag{background:var(--brass);border-color:var(--brass);color:var(--on-brass,#2A1A05)}
+.ov-flag{position:absolute;left:50%;bottom:calc(100% + 8px);transform:translateX(-50%);display:inline-flex;align-items:center;gap:6px;
+  min-height:32px;padding:0 12px;border:0;border-radius:var(--r-chip);white-space:nowrap;
+  background:var(--brass);color:var(--on-brass,#2A1A05);font:600 13px/1 var(--f-ui);pointer-events:auto;cursor:pointer;
+  box-shadow:var(--shadow-glass);-webkit-tap-highlight-color:transparent}
+.ov-flag::before{content:"";position:absolute;left:50%;top:100%;width:2px;height:8px;margin-left:-1px;background:var(--brass)}
+.ov-flag svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.ov-t.flag-below .ov-flag{bottom:auto;top:calc(100% + 8px)}
+.ov-t.flag-below .ov-flag::before{top:auto;bottom:100%}
+@media (hover:hover){.ov-tag:hover{transform:scale(1.06)}.ov-pin:hover{background:rgb(60 30 36/.95)}}
+
+/* ---------- 5. price tag on the object ---------- */
+.ov-price{position:absolute;z-index:3;transform:translateY(-50%);display:inline-flex;align-items:center;height:30px;padding:0 12px 0 22px;
+  background:var(--brass);color:var(--on-brass,#2A1A05);font:700 14px/1 var(--f-ui);font-variant-numeric:tabular-nums;white-space:nowrap;
+  clip-path:polygon(10px 0,100% 0,100% 100%,10px 100%,0 50%);border-radius:0 6px 6px 0;
+  -webkit-mask:radial-gradient(circle 2px at 11px 50%,#0000 98%,#000);mask:radial-gradient(circle 2px at 11px 50%,#0000 98%,#000);
+  filter:drop-shadow(0 2px 4px rgb(0 0 0/.5));animation:ovTagIn .25s var(--ease) both}
+.ov-price.inside{animation-name:ovFade}
+.ov-price.flip{padding:0 22px 0 12px;clip-path:polygon(0 0,calc(100% - 10px) 0,100% 50%,calc(100% - 10px) 100%,0 100%);border-radius:6px 0 0 6px;
+  -webkit-mask:radial-gradient(circle 2px at calc(100% - 11px) 50%,#0000 98%,#000);mask:radial-gradient(circle 2px at calc(100% - 11px) 50%,#0000 98%,#000);animation-name:ovFade}
+@keyframes ovTagIn{from{opacity:0;transform:translate(-6px,-50%)}to{opacity:1;transform:translateY(-50%)}}
+
+/* ---------- reduced motion: no breathing, no sweep, no slides; 120 ms fades only ---------- */
+@media (prefers-reduced-motion:reduce){
+  .ov-ret{transition:opacity .12s linear!important}
+  .ov-ret.idle,.ov-ret.scanning .scan{animation:none!important}
+  .ov-ret.scanning .scan{opacity:0}
+  .ov-pin,.ov-price,.ov-reg,.ov-t{animation:ovFade .12s linear both!important}
+  .ov-pin.ping{animation:none!important}
+  .ov-tag:active,.ov-pin:active{transform:translateX(var(--nx,0px))}
+}

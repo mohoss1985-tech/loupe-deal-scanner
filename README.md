@@ -1,0 +1,84 @@
+# Loupe: flea-market deal scanner
+
+Camera-first "is this a good deal?" scanner for vintage watches, coins and banknotes: point, enter the asking price, and get BUY, NEGOTIATE or PASS in seconds.
+
+![Loupe result screen](screenshots/C-result.png)
+
+**Live demo (no key needed):** https://mohoss1985-tech.github.io/loupe-deal-scanner/?demo=1
+
+## Why it was built
+
+1. **Flea-market flipping.** Spotting underpriced vintage watches, coins and banknotes on the spot and deciding to buy or pass from the asking price, before the seller loses patience.
+2. **AI product-management portfolio piece.** A multimodal AI product built from a viral use case (an "Astra"-style scan demo) and redesigned for a better UX.
+
+**Problem.** At a stall the decision window is seconds. Existing reverse-image and marketplace tools return reports, not a decision, and ignore the asking price.
+**Discovery.** The viral scan demo showed the right interaction (live camera, items tagged on a tray, a checklist pinned to the object), but a first v1 prototype (form plus photo upload) lost that feel.
+**Decisions.** Camera first; asking price as a first-class input; one stamped verdict instead of a report; progressive reveal (identify, originality, condition, resale, verdict); one engine adapter so the same app runs inside a Claude artifact or as a standalone site with the user's own key; demo mode so anyone can try it with no setup. AI level: L2 to L3 (the model reasons over images and search, the user keeps the final decision).
+**Metrics.** Time to first useful answer, verdict acceptance, and how often the user changes the asking price after seeing the negotiation hint. See `research/` and `DESIGN_SPEC.md` for the full reasoning.
+
+## Features
+
+- Live camera viewfinder with tap-to-scan; upload as fallback; torch control
+- Asking price in, deal verdict out: BUY / NEGOTIATE / PASS, with margin, max price to pay and an opening offer
+- HUD card that fills in progressively, originality checklist pinned to regions of the photo
+- Tray mode: one photo of many items, each tagged, best deal highlighted
+- Modes: watch, banknote, coin, not sure; currency, market and notes
+- Collection (saved locally), light and dark themes, demo mode
+
+## Engines
+
+| Engine | Where it runs | What you need |
+|---|---|---|
+| Claude artifact | Inside a Claude artifact (`window.claude`) | Nothing |
+| Gemini | Standalone page | Your own Gemini API key (vision + Google Search grounding) |
+| OpenRouter free models | Standalone page | Your own OpenRouter key (free vision models; may be busy) |
+| Demo | Anywhere | Nothing (`?demo=1`, bundled public-domain photos) |
+
+## Keys and privacy
+
+Keys are pasted in Settings and stored in the browser's `localStorage` only. They are never committed, never sent anywhere except the chosen provider, and can be cleared from Settings.
+
+## Deal maths and assumptions
+
+`src/lib/deal.js` estimates a net sale price from the resale range and confidence, subtracts seller fees and shipping, then divides by (1 + target return) to get the max price to pay; the opening offer is 75% of that.
+Fees (checked 2026-12-21, marginal tiers): eBay watches 15% to $1,000, 6.5% to $7,500, 3% above; coins and banknotes 13.25% to $7,500, 2.35% above; plus a per-order fee of $0.30 or $0.40. Chrono24 6.5%. Catawiki 12.5%. Defaults: shipping $8, target return 50%. All are editable. Fee schedules change; verify before relying on them.
+
+## Run locally
+
+```
+node tools/build.mjs      # builds docs/index.html and dist/artifact/index.html
+node tools/check.mjs      # 27 self-checks
+python3 -m http.server -d docs 8080   # then open http://localhost:8080/?demo=1
+```
+The camera needs HTTPS or localhost.
+
+## Project structure
+
+```
+src/            app modules (engine/, lib/, ui/), styles, demo assets
+tools/          build.mjs, check.mjs, smoke.mjs
+docs/           built GitHub Pages site
+dist/artifact/  built single file for Claude artifacts
+research/       market, UX and engine research
+design/         moodboard
+DESIGN_SPEC.md  design spec; GOAL.md goals
+screenshots/    curated screenshots
+deliveries/     delivery card
+v1/             original prototype
+```
+
+## Credits
+
+Demo photos are public domain or CC0 from Wikimedia Commons; see `src/assets/demo/CREDITS.md`. Demo prices are illustrative.
+
+## Disclaimer
+
+Values, grades and authenticity checks are AI estimates, not certified appraisals. Do not rely on them for high-value purchases; get an expert opinion.
+
+## Not related to
+
+This project is unrelated to GNOME Loupe (image viewer) or the Photo Loupe app.
+
+## License
+
+MIT, see `LICENSE`.

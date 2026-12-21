@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#1a0b0f">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23C9A24A%22 stroke-width=%222.5%22 stroke-linecap=%22round%22%3E%3Ccircle cx=%2211%22 cy=%2211%22 r=%227%22/%3E%3Cpath d=%22m20 20-4-4%22/%3E%3C/svg%3E">
+<title>Loupe: flea-market deal scanner</title>
+<meta name="description" content="Point your phone at a vintage watch, coin or banknote at a flea market. Loupe identifies it, checks originality and condition, estimates resale and tells you BUY, NEGOTIATE or PASS for the asking price.">
+<meta name="claude:search" content="A camera-first flea-market deal scanner for vintage watches, banknotes and coins. Point at a piece, enter the asking price and get a BUY, NEGOTIATE or PASS verdict with the most you should pay, an originality checklist, condition, resale range and sources. Tray mode tags every piece on a tray and highlights the best deal. Saved pieces build a private collection with a running total.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="camera.css">
+</head>
+<body data-route="camera">
+<div class="app" id="app">
+
+ <!-- Camera, scanning, result and tray all live on this always-dark stage -->
+ <section class="cam" id="cam" aria-label="Camera">
+  <div class="stage" id="stage">
+   <div class="stage-bg"></div>
+   <video id="video" playsinline muted autoplay hidden></video>
+   <div class="frame" id="frame"><img class="still" id="still" alt="" hidden></div>
+   <div class="lenswrap" id="lenswrap" hidden></div>
+   <div class="flash" id="flash"></div>
+  </div>
+
+  <header class="topbar">
+   <button type="button" class="glassbtn modechip" id="modeBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="modeMenu">
+    <span class="dot" aria-hidden="true"></span><span class="vh">Loupe, item type: </span><span id="modeLabel">Watch</span>
+    <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+   </button>
+   <span class="demobadge" id="demoBadge" hidden>Demo, sample results</span>
+   <span class="sp"></span>
+   <a class="glassbtn" href="#settings" aria-label="Settings" id="setBtn"></a>
+  </header>
+  <ul class="menu glass" id="modeMenu" role="menu" aria-label="Item type" hidden>
+   <li role="none"><button type="button" role="menuitemradio" data-kind="watch" aria-checked="true">Watch</button></li>
+   <li role="none"><button type="button" role="menuitemradio" data-kind="banknote" aria-checked="false">Banknote</button></li>
+   <li role="none"><button type="button" role="menuitemradio" data-kind="coin" aria-checked="false">Coin</button></li>
+   <li role="none"><button type="button" role="menuitemradio" data-kind="auto" aria-checked="false">Not sure</button></li>
+  </ul>
+
+  <div class="pill glass" id="pill" role="status" hidden></div>
+  <div id="hud" hidden></div>
+  <p class="hint glass" id="hint">Point at one piece and tap</p>
+  <div class="status glass" id="status" role="status" aria-live="polite" hidden><i class="pulse" aria-hidden="true"></i><span id="statusText">Looking closely…</span></div>
+
+  <nav class="dock glass" id="dock" aria-label="Scan controls">
+   <div class="firstrun" id="firstrun" hidden>
+    <p>Point at one piece and tap. No key? Try the demo.</p>
+    <button type="button" class="btn brass sm" id="tryDemo">Try demo</button>
+   </div>
+   <div class="thumbs" id="thumbs" hidden></div>
+   <div class="noterow" id="noterow" hidden>
+    <label for="dockNotes">What you know (optional)</label>
+    <textarea id="dockNotes" rows="2" placeholder="e.g. box and papers, serviced 2019, serial on back"></textarea>
+   </div>
+   <div class="dock-row">
+    <div class="askfield">
+     <label for="ask">Asking price</label><span class="cur" id="askCur" aria-hidden="true">$</span>
+     <input id="ask" inputmode="decimal" autocomplete="off" enterkeyhint="done" placeholder="">
+    </div>
+    <button type="button" class="glassbtn" id="noteBtn" aria-expanded="false" aria-controls="noterow" aria-label="Add a note">
+     <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+    </button>
+    <div class="seg" role="group" aria-label="Scan mode">
+     <button type="button" id="segSingle" aria-pressed="true">Single</button>
+     <button type="button" id="segTray" aria-pressed="false">Tray</button>
+    </div>
+   </div>
+   <div class="dock-main">
+    <label class="dockbtn" id="galBtn">
+     <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
+     <span>Photos</span>
+     <input class="vh" id="galIn" type="file" accept="image/*" multiple>
+    </label>
+    <button type="button" class="shutter" id="shutter" aria-label="Scan"><span class="core" id="shutterCore" aria-hidden="true"></span></button>
+    <a class="dockbtn" href="#collection" id="colBtn" aria-label="Collection">
+     <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>
+     <span>Collection</span><span class="count num" id="colCount" hidden>0</span>
+    </a>
+   </div>
+   <div class="cancel"><button type="button" class="btn" id="cancelBtn" style="background:transparent;border-color:var(--glass-edge);color:var(--on-glass)">Cancel</button></div>
+   <input class="vh" id="capIn" type="file" accept="image/*" capture="environment" tabindex="-1" aria-hidden="true">
+  </nav>
+ </section>
+
+ <aside id="sheet"></aside>
+
+ <main class="page" id="view-collection" aria-label="Collection"></main>
+ <main class="page" id="view-settings" aria-label="Settings"></main>
+
+ <div id="toasts"></div>
+</div>
+<script type="module" src="main.js"></script>
+</body>
+</html>

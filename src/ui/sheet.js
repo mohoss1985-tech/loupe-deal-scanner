@@ -1,0 +1,294 @@
+// ui/sheet.js (Builder A). Result sheet: peek 30 % / half 60 % / full 92 % on phones, a 400px panel on desktop.
+// Verdict first, detail one drag away (DESIGN_SPEC §4.3, §4.4). Emits bubbling 'loupe:*' events for main.js.
+import { esc, fmt, clamp } from '../lib/util.js';
+import { FEES } from '../lib/deal.js';
+import { uiIcon, uiMoney, stampHtml, verdictLine, rangeText, CHECK_META, VERDICT_META } from './hud.js';
+
+const SHEET_SNAPS = { peek: 0.30, half: 0.60, full: 0.92 };
+
+function sheetList(a) {
+  return Array.isArray(a) && a.length ? `<ul class="bul">${a.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="muted">Nothing noted.</p>';
+}
+
+/** Range bar §3.6: brass low–high, ink tick at mid, verdict diamond at the asking price. */
+export function rangeBarHtml(a, deal) {
+  const lo = a.value_low, hi = a.value_high, mid = a.value_mid, c = a.currency;
+  if (lo == null || hi == null) return '';
+  const ask = a.ask;
+  const min = Math.min(lo, ask ?? lo), max = Math.max(hi, ask ?? hi);
+  const span = max - min || 1;
+  const pos = (v) => clamp(((v - min) / span) * 100, 0, 100);
+  let note = '';
+  if (ask != null && ask < lo) note = `Asking ${uiMoney(ask, c)}, below range`;
+  else if (ask != null && ask > hi) note = `Asking ${uiMoney(ask, c)}, above range`;
+  else if (ask != null) note = `Asking ${uiMoney(ask, c)}, inside the range`;
+  const v = deal?.verdict || 'none';
+  return `<div class="range" role="img" aria-label="Resale range ${esc(uiMoney(lo, c))} to ${esc(uiMoney(hi, c))}, likely ${esc(uiMoney(mid, c))}${note ? '. ' + esc(note) : ''}">
+    <div class="range-track">
+      <span class="range-seg" style="left:${pos(lo)}%;width:${pos(hi) - pos(lo)}%"></span>
+      ${mid != null ? `<span class="range-mid" style="left:${pos(mid)}%"></span>` : ''}
+      ${ask != null ? `<span class="range-ask ${v}" style="left:${pos(ask)}%"></span>` : ''}
+    </div>
+    <div class="range-lbl" aria-hidden="true"><span>${esc(uiMoney(min, c))}</span><span>${esc(uiMoney(max, c))}</span></div>
+    ${note ? `<p class="range-note" aria-hidden="true">${esc(note)}</p>` : ''}
+  </div>`;
+}
+
+function sheetPct(x) { return x == null ? '—' : Math.round(x) + ' %'; }
+
+/** createSheet(rootEl) -> {show(appraisal, deal, opts), showTray(tray, onPick), snap(s), hide(), onSnap(cb), focusCheck(i), setSaved(b)} */
+export function createSheet(rootEl) {
+  rootEl.classList.add('sheet');
+  rootEl.setAttribute('aria-label', 'Details');
+  rootEl.innerHTML = `<button type="button" class="sheet-handle" aria-label="Expand details" aria-expanded="false"><i></i></button><div class="sheet-body" tabindex="-1"></div>`;
+  const handle = rootEl.querySelector('.sheet-handle');
+  const body = rootEl.querySelector('.sheet-body');
+  const mq = matchMedia('(min-width: 960px)');
+  let current = 'hidden';
+  const snapSubs = new Set();
+  let cur = null; // {a, deal, opts}
+
+  function heightFor(s) { return s === 'hidden' ? 0 : (SHEET_SNAPS[s] || 0.3) * innerHeight; }
+  function applySnap(s) {
+    current = s;
+    const full = SHEET_SNAPS.full * innerHeight;
+    rootEl.style.setProperty('--sheet-y', s === 'hidden' ? '100%' : `${Math.round(full - heightFor(s))}px`);
+    handle.setAttribute('aria-expanded', String(s === 'full' || s === 'half'));
+    handle.setAttribute('aria-label', s === 'full' ? 'Collapse details' : 'Expand details');
+    rootEl.dataset.snap = s;
+    snapSubs.forEach((cb) => { try { cb(s); } catch {} });
+  }
+
+  // Drag: follows the finger, snaps to the nearest stop on release.
+  let drag = null;
+  function onDown(e) {
+    if (mq.matches || current === 'hidden') return;
+    if (e.target.closest('input,textarea,select,a,button:not(.sheet-handle)')) return;
+    if (e.currentTarget === body && body.scrollTop > 0) return;
+    drag = { y0: e.clientY, h0: heightFor(current), moved: false, id: e.pointerId };
+  }
+  function onMove(e) {
+    if (!drag || e.pointerId !== drag.id) return;
+    const dy = drag.y0 - e.clientY;
+    if (!drag.moved && Math.abs(dy) < 6) return;
+    if (!drag.moved && current === 'full' && dy > 0 && e.target.closest?.('.sheet-body')) { drag = null; return; }
+    if (!drag.moved) { drag.moved = true; rootEl.classList.add('dragging'); try { e.target.setPointerCapture?.(e.pointerId); } catch {} }
+    const h = clamp(drag.h0 + dy, 0.18 * innerHeight, SHEET_SNAPS.full * innerHeight);
+    rootEl.style.setProperty('--sheet-y', `${Math.round(SHEET_SNAPS.full * innerHeight - h)}px`);
+    drag.h = h;
+  }
+  function onUp() {
+    if (!drag) return;
+    rootEl.classList.remove('dragging');
+    if (drag.moved && drag.h != null) {
+      const frac = drag.h / innerHeight;
+      const best = Object.entries(SHEET_SNAPS).sort((x, y) => Math.abs(x[1] - frac) - Math.abs(y[1] - frac))[0][0];
+      applySnap(best);
+      drag.suppressClick = true;
+      setTimeout(() => { drag = null; }, 0);
+      return;
+    }
+    drag = null;
+  }
+  for (const el of [handle, body]) el.addEventListener('pointerdown', onDown);
+  addEventListener('pointermove', onMove, { passive: true });
+  addEventListener('pointerup', onUp);
+  addEventListener('pointercancel', onUp);
+  handle.addEventListener('click', () => {
+    if (drag?.suppressClick) return;
+    applySnap(current === 'peek' ? 'half' : current === 'half' ? 'full' : 'peek');
+  });
+  addEventListener('resize', () => { if (current !== 'hidden') applySnap(current); });
+
+  const fire = (name, detail) => rootEl.dispatchEvent(new CustomEvent('loupe:' + name, { bubbles: true, detail }));
+
+  function peekHtml(a, deal) {
+    const c = a.currency;
+    const v = deal?.verdict;
+    const top = v
+      ? stampHtml(v)
+      : `<div class="noask">${uiIcon('tag')}<span>Add the asking price for a verdict</span></div>`;
+    const askInline = v == null || a.ask == null
+      ? `<form class="inlineask" data-form="ask"><label class="askbox"><span class="vh">Asking price</span><span class="cur" aria-hidden="true">${esc(sheetCurSymbol(c))}</span><input name="ask" inputmode="decimal" autocomplete="off" placeholder="Asking price" value="${a.ask ?? ''}"></label><button class="btn pri" type="submit">Get verdict</button></form>`
+      : '';
+    return `<div class="sheet-peek">
+      ${top}
+      ${v && v !== 'BUY' ? `<p class="verline">${esc(verdictLine(deal, a))}</p>` : ''}
+      ${askInline}
+      <div class="keynums">
+        <div><small>Pay up to</small><b>${esc(uiMoney(deal?.max_pay, c))}</b></div>
+        <div><small>Resale</small><b>${esc(rangeText(a.value_low, a.value_high, c))}</b></div>
+      </div>
+      <p class="disc">Estimate, not an appraisal. Check sold listings before big buys.</p>
+    </div>`;
+  }
+
+  function detailHtml(a, deal, opts) {
+    const c = a.currency;
+    const checks = a.checks || [];
+    const plat = FEES.platforms[deal?.platform]?.label || 'eBay';
+    const roiPct = deal?.roi == null ? null : Math.round(deal.roi * 100);
+    const meta = [a.category, a.origin || a.maker_or_issuer, a.year_or_period].filter(Boolean).join(' · ');
+    const basisBadge = a.price_basis === 'model_estimate' || a.illustrative
+      ? `<span class="basis">${uiIcon('triangle-alert')}${a.illustrative ? 'Sample figures, illustrative' : 'Model estimate, no live prices'}</span>` : '';
+    const notice = a.notice === 'no_credits' ? `<p class="hintq" role="note">Live prices need credits. Showing a model estimate.</p>` : '';
+    const askEdit = a.ask != null ? `<form class="inlineask" data-form="ask" style="margin:0 0 12px"><label class="askbox"><span class="muted" style="white-space:nowrap">Asking price</span><span class="cur" aria-hidden="true">${esc(sheetCurSymbol(c))}</span><input name="ask" inputmode="decimal" autocomplete="off" value="${a.ask}" aria-label="Asking price"></label><button class="btn" type="submit">Update</button></form>` : '';
+    return `
+    <section class="sec" aria-label="Deal">
+      ${askEdit}
+      ${deal?.max_pay != null ? `<div class="dealline"><span>Open at ${esc(uiMoney(deal.open_with, c))}</span>${deal.profit != null ? `<span>Profit ≈ ${esc(uiMoney(deal.profit, c))}</span>` : ''}${roiPct != null ? `<span>ROI ${roiPct > 999 ? '> 999' : roiPct} %</span>` : ''}</div>` : ''}
+      ${deal?.hint ? `<p class="hintq">${esc(deal.hint)}</p>` : ''}
+      ${rangeBarHtml(a, deal)}
+      ${deal?.max_pay != null ? `<details class="how"><summary>How we got ${esc(uiMoney(deal.max_pay, c))}${uiIcon('chevron-down')}</summary>
+        <dl>
+          <dt>Price basis (between low and mid, by confidence)</dt><dd>${esc(uiMoney(deal.basis, c))}</dd>
+          <dt>${esc(plat)} fees</dt><dd>${deal.fee_pct != null ? deal.fee_pct.toFixed(1).replace(/\.0$/, '') + ' %' : '—'}</dd>
+          <dt>Shipping</dt><dd>${esc(uiMoney(deal.shipping, c))}</dd>
+          <dt>You'd net</dt><dd>${esc(uiMoney(deal.net, c))}</dd>
+          <dt>Target return</dt><dd>${Math.round((deal.target_roi ?? 0.5) * 100)} %</dd>
+          <dt>Pay up to = net ÷ (1 + return)</dt><dd>${esc(uiMoney(deal.max_pay, c))}</dd>
+        </dl>
+        <p>Fees checked ${esc(FEES.checked)}. Change them in Settings.</p></details>` : ''}
+      ${a.summary ? `<p class="summary">${esc(a.summary)}</p>` : ''}
+      ${basisBadge}${notice}
+    </section>
+    ${checks.length ? `<section class="sec" aria-labelledby="sh-orig"><h3 id="sh-orig">Originality${a.original_pct != null ? ` · ${a.original_pct} %` : ''}</h3>
+      <ol class="checks">${checks.map((k, i) => {
+        const m = CHECK_META[k.status] || CHECK_META.unknown;
+        return `<li><button type="button" data-check="${i}" class="cst-${k.status}" aria-label="Check ${i + 1}: ${esc(k.label)}, ${esc(m.word)}">
+          <span class="cnum">${i + 1}</span><span class="ct"><b>${esc(k.label)}</b>${k.note ? `<small>${esc(k.note)}</small>` : ''}</span>${uiIcon(m.icon)}</button></li>`;
+      }).join('')}</ol></section>` : ''}
+    <section class="sec" aria-labelledby="sh-cond"><h3 id="sh-cond">Condition</h3>
+      <p><b>${esc(a.condition_grade || '—')}</b>${a.condition_pct != null ? ` <span class="muted num">· ${a.condition_pct} %</span>` : ''}</p>
+      ${a.condition_notes?.length ? sheetList(a.condition_notes) : ''}</section>
+    <section class="sec" aria-labelledby="sh-id"><h3 id="sh-id">Identification</h3>
+      <p class="sec-title">${esc(a.name || 'Unidentified piece')}</p>
+      ${meta ? `<p class="muted">${esc(meta)}</p>` : ''}
+      <dl class="facts" style="margin-top:12px">
+        ${a.maker_or_issuer ? `<dt>Maker</dt><dd>${esc(a.maker_or_issuer)}</dd>` : ''}
+        ${a.reference ? `<dt>Reference</dt><dd>${esc(a.reference)}</dd>` : ''}
+        ${a.year_or_period ? `<dt>Year</dt><dd>${esc(a.year_or_period)}</dd>` : ''}
+        <dt>Confidence</dt><dd>${esc(a.confidence ? a.confidence[0].toUpperCase() + a.confidence.slice(1) : '—')}${a.confidence_pct != null ? ` (${a.confidence_pct} %)` : ''}</dd>
+        ${a.engine ? `<dt>Engine</dt><dd>${esc(a.engine === 'demo' ? 'Demo, sample results' : a.engine)}</dd>` : ''}
+      </dl></section>
+    <section class="sec" aria-labelledby="sh-pr"><h3 id="sh-pr">Prices</h3>
+      <div class="prices">
+        <div><small>Dealer pays you</small><b>${esc(uiMoney(a.dealer_buy_price, c))}</b></div>
+        <div><small>Private sale</small><b>${esc(uiMoney(a.private_sale_price, c))}</b></div>
+        <div><small>Shop asking</small><b>${esc(uiMoney(a.retail_ask_price, c))}</b></div>
+      </div></section>
+    <div class="cols">
+      <section class="sec" aria-labelledby="sh-vd"><h3 id="sh-vd">What moves the price</h3>${sheetList(a.value_drivers)}</section>
+      <section class="sec" aria-labelledby="sh-ac"><h3 id="sh-ac">Check before buying</h3>${sheetList(a.authenticity_checks)}</section>
+      <section class="sec" aria-labelledby="sh-ws"><h3 id="sh-ws">Where to sell</h3>${sheetList(a.where_to_sell)}</section>
+      <section class="sec" aria-labelledby="sh-pa"><h3 id="sh-pa">Photos that would help</h3>${sheetList(a.photos_to_add)}</section>
+    </div>
+    <section class="sec" aria-labelledby="sh-src"><h3 id="sh-src">Price sources</h3>
+      ${a.sources?.length ? `<ul class="src">${a.sources.slice(0, 8).map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title || s.url)}</a></li>`).join('')}</ul>` : `<p class="muted">No live sources for this answer. Treat the range as a model estimate.</p>`}</section>
+    <section class="sec">
+      <div class="field"><label for="sh-notes">What you know (optional)</label>
+      <textarea id="sh-notes" rows="2" placeholder="e.g. box and papers, serviced 2019, serial on back">${esc(opts.notes || '')}</textarea></div>
+    </section>
+    <section class="sec" aria-label="Actions">
+      <div class="acts">
+        ${opts.saved ? `<button type="button" class="btn" data-act="remove">${uiIcon('trash')}Remove from collection</button>` : `<button type="button" class="btn pri" data-act="save">${uiIcon('bookmark', 'b')}Save</button>`}
+        <button type="button" class="btn" data-act="again">${uiIcon('camera')}Scan another</button>
+        ${opts.fromTray ? `<button type="button" class="btn" data-act="backtray">${uiIcon('chevron-left')}Back to tray</button>` : ''}
+      </div>
+      <div class="acts">
+        <button type="button" class="btn ghost" data-act="report">${uiIcon('flag')}Report wrong ID</button>
+        <button type="button" class="btn ghost" data-act="share">${uiIcon('share')}Share verdict</button>
+      </div>
+      <p class="disc" style="margin-top:12px">Estimate, not an appraisal. Check sold listings before big buys. Authenticate anything valuable with a specialist (watchmaker, PCGS/NGC, PMG).</p>
+    </section>`;
+  }
+
+  function wire() {
+    body.querySelectorAll('[data-act]').forEach((b) => b.addEventListener('click', () => fire(b.dataset.act, { appraisal: cur?.a, deal: cur?.deal, button: b })));
+    body.querySelectorAll('[data-check]').forEach((b) => b.addEventListener('click', () => {
+      const i = +b.dataset.check;
+      api.focusCheck(i, true);
+      fire('check', { i });
+    }));
+    body.querySelectorAll('[data-form=ask]').forEach((f) => f.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const v = parseFloat(String(f.ask.value).replace(/[^\d.]/g, ''));
+      if (!Number.isFinite(v)) { f.ask.focus(); return; }
+      fire('ask', { ask: v });
+    }));
+    const n = body.querySelector('#sh-notes');
+    if (n) n.addEventListener('change', () => fire('notes', { notes: n.value }));
+  }
+
+  const api = {
+    show(a, deal, opts = {}) {
+      cur = { a, deal, opts };
+      rootEl.classList.remove('empty');
+      rootEl.dataset.kind = 'result';
+      body.innerHTML = peekHtml(a, deal) + detailHtml(a, deal, opts);
+      wire();
+      if (current === 'hidden' || rootEl.dataset.was === 'tray') applySnap('peek');
+      rootEl.dataset.was = 'result';
+      body.scrollTop = 0;
+    },
+    showTray(tray, onPick) {
+      cur = null;
+      rootEl.classList.remove('empty');
+      rootEl.dataset.kind = 'tray';
+      const c = tray.currency;
+      const items = tray.items.slice().sort((x, y) => (y.best - x.best) || ((y.score ?? 0) - (x.score ?? 0)));
+      body.innerHTML = items.length ? `<div class="sheet-peek">
+        <p class="sec-title" style="font-size:24px">${esc(tray.items.length)} pieces, best first</p>
+        <p class="muted" style="margin-bottom:12px">Tap a piece to check it up close.</p>
+        <ul class="trayrows">${items.map((it) => `<li><button type="button" data-id="${esc(it.id)}" class="${it.best ? 'best' : ''}">
+          <span class="tnum" aria-hidden="true">${esc(it.label)}</span>
+          <span class="tt"><b>${esc(it.guess || 'Unknown piece')}</b><small>est ${esc(rangeText(it.est_low, it.est_high, c))}${it.note ? ' · ' + esc(it.note.replace(/^Check this one:\s*/i, '')) : ''}</small>
+          ${it.best ? `<span class="flag">${uiIcon('flag')}Check this one</span>` : ''}</span>${uiIcon('chevron-right')}</button></li>`).join('')}</ul>
+        <p class="disc" style="margin-top:12px">Quick guesses from one photo. Scan a piece up close for a verdict.</p></div>`
+        : `<div class="sheet-peek"><div class="noask">${uiIcon('scan')}<span>No pieces found. Move closer and try again.</span></div></div>`;
+      body.querySelectorAll('[data-id]').forEach((b) => b.addEventListener('click', () => onPick?.(tray.items.find((x) => x.id === b.dataset.id))));
+      rootEl.dataset.was = 'tray';
+      applySnap('peek');
+    },
+    /** Desktop placeholder when nothing is scanned yet. */
+    idle(html) {
+      cur = null;
+      rootEl.classList.add('empty');
+      rootEl.dataset.kind = 'idle';
+      body.innerHTML = html;
+      current = 'hidden';
+      rootEl.style.setProperty('--sheet-y', '100%');
+    },
+    snap(s) { applySnap(mq.matches ? 'full' : s); },
+    hide() { applySnap('hidden'); },
+    get state() { return current; },
+    get current() { return cur; },
+    onSnap(cb) { snapSubs.add(cb); return () => snapSubs.delete(cb); },
+    focusCheck(i, fromList = false) {
+      const b = body.querySelector(`[data-check="${i}"]`);
+      if (!b) return;
+      body.querySelectorAll('[data-check].on').forEach((x) => x.classList.remove('on'));
+      b.classList.add('on');
+      if (!fromList) {
+        if (current !== 'full') applySnap('full');
+        b.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+      }
+    },
+    setSaved(saved) {
+      if (!cur) return;
+      cur.opts.saved = saved;
+      const a = body.querySelector('[data-act=save],[data-act=remove]');
+      if (!a) return;
+      if (saved) { a.outerHTML = `<button type="button" class="btn" data-act="saved" disabled>${uiIcon('check', 'b')}Saved</button>`; }
+    },
+  };
+  return api;
+}
+
+/** Currency symbol for the inline price field. */
+export function sheetCurSymbol(cur) {
+  try {
+    return new Intl.NumberFormat(undefined, { style: 'currency', currency: cur || 'USD', currencyDisplay: 'narrowSymbol' })
+      .formatToParts(0).find((p) => p.type === 'currency')?.value || cur;
+  } catch { return cur || '$'; }
+}
