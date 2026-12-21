@@ -4011,12 +4011,19 @@ function mnOpts(extra = {}) {
   };
 }
 
+// Demo mode only knows its sample pieces. Never pretend to identify the user's own photo.
+function mnDemoOwnPhoto() {
+  mnClearStaged();
+  mnToast("Demo mode only shows sample pieces, it can't read your photo. Add a free key in Settings to scan your own item.", { action: 'Settings', onAction: () => { location.hash = '#settings'; }, ms: 8000 });
+}
+
 async function mnShutter() {
   if (mn.scan) return;
   const demo = mn.engine.id === 'demo';
   if (mn.mode === 'tray') {
     let blob = mn.staged[0]?.blob;
     if (!blob && mn.cam) { mnFlash(); blob = await mn.cam.capture(); }
+    if (blob && demo) return mnDemoOwnPhoto();
     if (!blob && demo) blob = await demoImageBlob('tray');
     if (!blob) { mnEl('capIn').click(); return; }
     mnClearStaged();
@@ -4075,6 +4082,7 @@ async function mnScan(blobs, { demoId, fromTray = false } = {}) {
   mn.scan?.abort();
   const ctrl = new AbortController();
   mn.scan = ctrl;
+  if (mn.engine.id === 'demo' && !demoId) { mn.scan = null; return mnDemoOwnPhoto(); }
   mn.retry = () => mnScan(blobs, { demoId, fromTray });
   mnDismissFirstRun();
   if (!fromTray) mnSetMode('single');
