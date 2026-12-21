@@ -11,6 +11,7 @@ import { canLiveCamera, startCamera, fileFallback } from './ui/camera.js';
 import { createOverlay } from './ui/overlay.js';
 import { createHud, uiIcon, uiMoney, uiVibrate } from './ui/hud.js';
 import { createSheet, sheetCurSymbol } from './ui/sheet.js';
+import { confirmCandidates } from './ui/confirm.js';
 import { renderSettings } from './ui/settings.js';
 import { renderCollection } from './ui/collection.js';
 
@@ -264,6 +265,8 @@ function mnOpts(extra = {}) {
     live: !!mn.settings.live,
     signal: mn.scan?.signal,
     ask: demo && (mn.ask == null || mn.askAuto) ? undefined : mn.ask,
+    // precise engine: the user confirms the catalogue match before any price lookup
+    confirm: (cands, ctx) => confirmCandidates(cands, { ...ctx, signal: extra.signal || mn.scan?.signal }),
     ...extra,
   };
 }

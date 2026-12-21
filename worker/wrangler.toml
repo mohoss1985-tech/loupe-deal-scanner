@@ -1,0 +1,27 @@
+# Loupe precise-data Worker. Deploy: cd worker && npx wrangler deploy
+# Secrets (never in this file):  npx wrangler secret put NUMISTA_API_KEY   (and GEMINI_API_KEY, later EBAY_CLIENT_ID, EBAY_CLIENT_SECRET)
+name = "loupe-api"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[vars]
+GEMINI_MODEL = "gemini-3.8-flash"
+
+# KV cache for catalogue, prices and the eBay token (24 h TTL). Create with:
+#   npx wrangler kv namespace create CACHE   -> paste the id below and uncomment.
+# The Worker runs without it (no cache) if the binding is missing.
+# [[kv_namespaces]]
+# binding = "CACHE"
+# id = "PASTE_KV_NAMESPACE_ID"
+
+# Per-IP rate limits (Workers Rate Limiting binding, free). period must be 10 or 60 seconds.
+[[ratelimits]]
+name = "LIMIT_API"
+namespace_id = "1001"
+simple = { limit = 60, period = 60 }
+
+[[ratelimits]]
+name = "LIMIT_AI"
+namespace_id = "1002"
+simple = { limit = 10, period = 60 }

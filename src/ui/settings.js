@@ -9,6 +9,7 @@ import { uiIcon } from './hud.js';
 const SET_CURRENCIES = ['USD', 'EUR', 'GBP', 'CHF', 'CAD', 'AUD', 'JPY', 'AED', 'MAD'];
 const SET_MARKETS = [['Global', 'Global'], ['Europe', 'Europe'], ['US', 'United States'], ['UK', 'United Kingdom'], ['Middle East', 'Middle East'], ['Asia', 'Asia']];
 const SET_ENGINE_INFO = {
+  precise: { label: 'Precise (catalogue)', sub: 'Real catalogue entries and prices (Numista), no key needed. You confirm the match.' },
   claude: { label: 'Claude', sub: 'Built into this Claude page. Photos go to Claude.' },
   demo: { label: 'Demo', sub: 'Sample results, no network, no key.' },
   gemini: { label: 'Gemini', sub: 'Your Google AI Studio key. Live Google Search prices.', keyUrl: 'https://aistudio.google.com/apikey', keyName: 'Gemini key' },

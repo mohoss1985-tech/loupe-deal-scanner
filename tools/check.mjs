@@ -60,10 +60,10 @@ function walk(d) {
     return statSync(p).isDirectory() ? walk(p) : [p];
   });
 }
-for (const dir of ['src', 'tools']) {
+for (const dir of ['src', 'tools', 'worker']) {
   const d = join(ROOT, dir);
   if (!existsSync(d)) continue;
-  for (const f of walk(d)) if (/\.(js|mjs|html|css|md|json)$/.test(f)) {
+  for (const f of walk(d)) if (/\.(js|mjs|html|css|md|json|toml)$/.test(f) && !f.includes('node_modules') && !f.includes('.wrangler')) {
     const t = readFileSync(f, 'utf8');
     if (f.endsWith('check.mjs')) continue; // contains the patterns themselves
     scanKeys(f.slice(ROOT.length + 1), t);
@@ -100,6 +100,41 @@ try {
   T('chrono24 6.5 %', near(feeFor(1000, 'watch', 'chrono24').fee, 65), true);
 } catch (e) {
   fail('deal self-test crashed: ' + (e.stack || e.message));
+}
+
+// ---- precise engine: face-value rule + grade mapping (Builder P) ----
+try {
+  const N = await import(pathToFileURL(join(ROOT, 'src/lib/numis.js')).href);
+  const T = (name, got, want) => (JSON.stringify(got) === JSON.stringify(want) ? ok(`numis: ${name}`) : fail(`numis: ${name}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`));
+  // grade mapping
+  for (const [txt, want] of [['VF', 'vf'], ['Very Fine', 'vf'], ['VF-20', 'vf'], ['XF/EF', 'xf'], ['Extremely fine', 'xf'], ['about uncirculated', 'au'],
+    ['AU-55', 'au'], ['MS-63', 'unc'], ['BU', 'unc'], ['Uncirculated', 'unc'], ['F-12', 'f'], ['fine', 'f'], ['VG', 'vg'], ['very good', 'vg'],
+    ['G-4', 'g'], ['good', 'g'], ['worn', 'g'], ['uncertain', null], ['', null]]) T(`grade "${txt}"`, N.gradeFromText(txt), want);
+  T('grade from 80 %', N.gradeFromText('', 80), 'xf');
+  T('grade from 30 %', N.gradeFromText(null, 30), 'vg');
+  // face-value rule: a real Numista type shape (20 Euro Cents, Germany, verified live 2026-12-21)
+  const euro20 = { object_type: { name: 'Standard circulation coins' }, value: { text: '20 Euro Cents', numeric_value: 0.2, currency: { name: 'Euro', full_name: 'Euro (2002-date)' } }, demonetization: { is_demonetized: false } };
+  const face = N.faceValueInfo(euro20);
+  T('20c euro face rule applies', face, { applies: true, value: 0.2, currency: 'EUR', text: '20 Euro Cents' });
+  const pr = [{ grade: 'g', price: 0.2 }, { grade: 'vf', price: 0.2 }, { grade: 'xf', price: 0.2 }, { grade: 'au', price: 0.5 }, { grade: 'unc', price: 0.8 }];
+  T('20c VF = €0.20 face value', N.valueFromGrades(pr, 'vf', face, 'EUR'), { low: 0.2, mid: 0.2, high: 0.2, grade: 'vf', basis: 'face_value', face_only: true });
+  T('20c no grade -> VF -> €0.20', N.valueFromGrades(pr, null, face, 'EUR').mid, 0.2);
+  T('20c UNC: Numista says more (0.80)', N.valueFromGrades(pr, 'unc', face, 'EUR'), { low: 0.5, mid: 0.8, high: 0.8, grade: 'unc', basis: 'numista', face_only: false });
+  T('20c no Numista prices -> face €0.20', N.valueFromGrades([], 'vf', face, 'EUR').mid, 0.2);
+  T('Numista below face is floored at face', N.valueFromGrades([{ grade: 'vf', price: 0.1 }], 'vf', face, 'EUR').mid, 0.2);
+  T('face not compared across currencies', N.valueFromGrades([{ grade: 'vf', price: 0.22 }], 'vf', face, 'USD'), { low: 0.22, mid: 0.22, high: 0.22, grade: 'vf', basis: 'numista', face_only: false });
+  T('€2 commemorative: no face rule', N.faceValueInfo({ ...euro20, object_type: { name: 'Circulating commemorative coins' } }).applies, false);
+  T('demonetised coin: no face rule', N.faceValueInfo({ ...euro20, value: { numeric_value: 1, currency: { name: 'Mark' } }, demonetization: { is_demonetized: true } }).applies, false);
+  T('no prices, no face -> null', N.valueFromGrades([], 'vf', null, 'EUR').mid, null);
+  // candidate ranking
+  const de = { title: '20 Euro Cents (1st map)', issuer: { name: 'Germany, Federal Republic of' }, min_year: 2002, max_year: 2007, object_type: { name: 'Standard circulation coins' } };
+  const at = { ...de, issuer: { name: 'Austria' } };
+  const clues = { q: '20 euro cent', country: 'Germany', year: '2004' };
+  T('Germany 20c ranks above Austria', N.candidateScore(de, clues) > N.candidateScore(at, clues), true);
+  T('Germany 20c is a strong match', N.matchWord(N.candidateScore(de, clues)), 'Strong match');
+  T('comp stats drop outliers', N.compStats([1, 10, 11, 12, 13, 14, 100]), { n: 5, low: 11, median: 12, high: 13 });
+} catch (e) {
+  fail('numis self-test crashed: ' + (e.stack || e.message));
 }
 
 // ---- demo verdicts match the spec table ----

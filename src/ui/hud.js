@@ -39,7 +39,8 @@ export const UI_ICON_PATHS = {
 export function uiMoney(n, cur) {
   if (n == null || n === '' || isNaN(n)) return '—';
   try {
-    return new Intl.NumberFormat(undefined, { style: 'currency', currency: cur || 'USD', currencyDisplay: 'narrowSymbol', maximumFractionDigits: 0 }).format(+n);
+    const small = Math.abs(+n) < 10 && !Number.isInteger(+n); // €0.20 must not round to €0
+    return new Intl.NumberFormat(undefined, { style: 'currency', currency: cur || 'USD', currencyDisplay: 'narrowSymbol', minimumFractionDigits: small ? 2 : 0, maximumFractionDigits: small ? 2 : 0 }).format(+n);
   } catch { return fmt(n, cur); }
 }
 

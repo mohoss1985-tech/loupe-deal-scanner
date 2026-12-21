@@ -435,6 +435,37 @@ body:not([data-route=collection]) #view-collection,body:not([data-route=settings
 }
 @keyframes fadeonly{from{opacity:0}to{opacity:1}}
 
+/* ---- Builder P: "Which one is it?" picker + precise block (minimal; designer restyles) ---- */
+.confirm{position:fixed;inset:0;z-index:100;display:grid;place-items:end center;background:rgb(0 0 0/.55);padding:0}
+.confirm-card{width:min(560px,100%);max-height:92dvh;overflow:auto;background:var(--surface);color:var(--ink);border-radius:var(--r-sheet) var(--r-sheet) 0 0;padding:12px 16px calc(16px + var(--safe-b))}
+@media (min-width:960px){.confirm{place-items:center}.confirm-card{border-radius:var(--r-card)}}
+.confirm-bar{display:flex;align-items:center;gap:8px;min-height:44px}
+.confirm-bar h2{font:400 22px/1.2 var(--f-display);margin:0}
+.confirm-photo{display:flex;gap:12px;align-items:center;margin:8px 0}
+.confirm-photo img{width:96px;height:96px;object-fit:cover;border-radius:var(--r-row)}
+.confirm-photo small,.confirm-text small{display:block;color:var(--mute)}
+.confirm-lbl{font-size:14px;color:var(--mute);margin:12px 0 6px}
+.confirm-list{display:grid;gap:8px}
+.confirm-row{display:flex;gap:10px;align-items:center;min-height:72px;padding:8px;border:1px solid var(--line);border-radius:var(--r-row);cursor:pointer}
+.confirm-row:has(input:checked){outline:2px solid var(--brass);outline-offset:-1px}
+.confirm-imgs{display:flex;gap:4px;flex:none}
+.confirm-imgs img{width:56px;height:56px;object-fit:contain;border-radius:8px;background:var(--bg)}
+.confirm-text{min-width:0}
+.confirm-foot{display:flex;justify-content:space-between;gap:8px;margin-top:12px}
+.confirm-foot .btn{min-height:44px}
+.confirm-tip{margin-top:8px;color:var(--mute)}
+.face-value{font-size:18px;margin:6px 0}
+.cat-line{display:flex;gap:10px;align-items:center}
+.cat-line img{border-radius:8px;object-fit:contain}
+.cat-line small{display:block;color:var(--mute)}
+.grades{width:100%;border-collapse:collapse;margin:8px 0;font-variant-numeric:tabular-nums}
+.grades caption{text-align:left;color:var(--mute);font-size:13px;padding-bottom:4px}
+.grades th,.grades td{text-align:left;padding:4px 6px;border-bottom:1px solid var(--line)}
+.grades td{text-align:right}
+.grades tr.on{background:color-mix(in oklab,var(--brass) 18%,transparent);font-weight:600}
+.comps{padding-left:18px}
+.comps-h{margin-top:12px}
+
 /* ---- src/camera.css ---- */
 /* Loupe v2: camera and overlays (Builder C). DESIGN_SPEC §3 signature graphics, §6 motion. Loaded after styles.css. */
 
@@ -1471,6 +1502,183 @@ async function runTwoCall({ engine, opts = {}, onStage = () => {}, identify, pri
   return merged;
 }
 
+/* ---- src/lib/numis.js ---- */
+// lib/numis.js (Builder P). Pure helpers shared by the client bundle, the Cloudflare Worker (worker/src/index.js
+// imports this file) and tools/check.mjs. No DOM, no fetch, no imports.
+// Numista grade scale (verified live 2026-12-21 on /v3/types/{id}/issues/{issue}/prices): g vg f vf xf au unc.
+
+const NUMISTA_GRADES = ['g', 'vg', 'f', 'vf', 'xf', 'au', 'unc'];
+const NUMISTA_GRADE_LABEL = {
+  g: 'Good (G)', vg: 'Very Good (VG)', f: 'Fine (F)', vf: 'Very Fine (VF)',
+  xf: 'Extremely Fine (XF)', au: 'About Uncirculated (AU)', unc: 'Uncirculated (UNC)',
+};
+
+/** Free text grade ("VF-20", "Extremely fine", "MS63", "BU", "worn") + optional condition % -> Numista grade code or null. */
+function gradeFromText(text, pct = null) {
+  const t = String(text ?? '').toLowerCase().replace(/[_]/g, ' ').trim();
+  if (t) {
+    const sheldon = t.match(/\b(?:ms|pr|pf|au|xf|ef|vf|f|vg|g|ag|fr|p)\s*-?\s*(\d{1,2})\b/);
+    if (sheldon) {
+      const n = +sheldon[1];
+      if (n >= 60) return 'unc';
+      if (n >= 50) return 'au';
+      if (n >= 40) return 'xf';
+      if (n >= 20) return 'vf';
+      if (n >= 12) return 'f';
+      if (n >= 8) return 'vg';
+      return 'g';
+    }
+    const rules = [
+      [/\b(about|almost|nearly) unc|\bau\b|\baunc\b/, 'au'],
+      [/\bunc(irculated)?\b|\bbu\b|brilliant unc|mint state|\bms\b|proof|\bfdc\b|\bstgl\b|\bneuf\b/, 'unc'],
+      [/extremely fine|extra fine|\bxf\b|\bef\b|\bvz\b|\bsup\b/, 'xf'],
+      [/very fine|\bvf\b|\btb\b/, 'vf'],
+      [/very good|\bvg\b/, 'vg'],
+      [/\bfine\b|\bf\b/, 'f'],
+      [/about good|\bag\b|\bgood\b|\bg\b|\bfair\b|\bpoor\b|\bworn\b|heavy wear/, 'g'],
+    ];
+    for (const [re, g] of rules) if (re.test(t)) return g;
+  }
+  const p = pct == null || pct === '' ? NaN : Number(pct);
+  if (Number.isFinite(p)) {
+    if (p >= 95) return 'unc';
+    if (p >= 85) return 'au';
+    if (p >= 72) return 'xf';
+    if (p >= 55) return 'vf';
+    if (p >= 40) return 'f';
+    if (p >= 25) return 'vg';
+    return 'g';
+  }
+  return null;
+}
+
+/** Numista currency name -> ISO 4217 (only the ones the face-value rule needs). */
+function currencyIso(name) {
+  const n = String(name ?? '').toLowerCase();
+  if (/^euro\b/.test(n)) return 'EUR';
+  if (/united states dollar|^us dollar|^dollar \(us|^dollar$/.test(n)) return 'USD';
+  if (/pound sterling|^pound \(uk|^pound$/.test(n)) return 'GBP';
+  if (/swiss franc|^franc \(switz/.test(n)) return 'CHF';
+  return null;
+}
+
+/** True for an everyday circulation coin/note type that is still legal tender (not commemorative, not collector). */
+function isEverydayCirculation(type) {
+  const ot = String(type?.object_type?.name ?? type?.type ?? '').toLowerCase();
+  if (!/^standard circulation/.test(ot)) return false;
+  if (type?.demonetization?.is_demonetized) return false;
+  const v = Number(type?.value?.numeric_value);
+  return Number.isFinite(v) && v > 0;
+}
+
+/** Numista type -> {applies, value, currency, text}. "applies" = the face-value rule is in force for this type. */
+function faceValueInfo(type) {
+  const value = Number(type?.value?.numeric_value);
+  const curName = type?.value?.currency?.name || type?.value?.currency?.full_name || '';
+  const currency = currencyIso(curName);
+  const text = type?.value?.text || null;
+  const applies = isEverydayCirculation(type) && currency != null;
+  return { applies, value: Number.isFinite(value) ? value : null, currency, text };
+}
+
+/** Index of a grade in the scale, or -1. */
+function nmGradeIdx(g) { return NUMISTA_GRADES.indexOf(g); }
+
+/** Price at a grade, else the nearest graded price (lower grade first, then higher). */
+function nmPriceNear(map, g) {
+  const i = nmGradeIdx(g);
+  if (i < 0) return null;
+  for (let d = 0; d < NUMISTA_GRADES.length; d++) {
+    const lo = NUMISTA_GRADES[i - d], hi = NUMISTA_GRADES[i + d];
+    if (lo && map[lo] != null) return map[lo];
+    if (hi && map[hi] != null) return map[hi];
+  }
+  return null;
+}
+
+/**
+ * Value from Numista grade prices + the face-value rule.
+ * prices: [{grade, price}] in `currency`; grade: Numista code or null (null -> 'vf', the usual flea-market grade);
+ * face: faceValueInfo(type). Rule: an everyday circulation coin is worth its face value unless Numista's price for
+ * the grade is higher. Face value is only compared when it is in the same currency as the prices.
+ * -> {low, mid, high, grade, basis:'numista'|'face_value'|null, face_only:boolean}
+ */
+function valueFromGrades(prices, grade, face = null, currency = null) {
+  const map = {};
+  for (const p of Array.isArray(prices) ? prices : []) {
+    const v = Number(p?.price);
+    if (NUMISTA_GRADES.includes(p?.grade) && Number.isFinite(v)) map[p.grade] = v;
+  }
+  const g = NUMISTA_GRADES.includes(grade) ? grade : 'vf';
+  const i = nmGradeIdx(g);
+  let mid = nmPriceNear(map, g);
+  let low = i > 0 ? nmPriceNear(map, NUMISTA_GRADES[i - 1]) : mid;
+  let high = i < NUMISTA_GRADES.length - 1 ? nmPriceNear(map, NUMISTA_GRADES[i + 1]) : mid;
+  const faceOk = face?.applies && face.value != null && (!currency || !face.currency || face.currency === currency);
+  if (mid == null && !faceOk) return { low: null, mid: null, high: null, grade: g, basis: null, face_only: false };
+  let basis = 'numista';
+  if (faceOk) {
+    const fv = face.value;
+    if (mid == null || mid <= fv) basis = 'face_value';
+    mid = Math.max(mid ?? fv, fv);
+    low = Math.max(low ?? fv, fv);
+    high = Math.max(high ?? fv, fv);
+  }
+  if (low > mid) low = mid;
+  if (high < mid) high = mid;
+  const r2 = (x) => Math.round(x * 100) / 100;
+  return { low: r2(low), mid: r2(mid), high: r2(high), grade: g, basis, face_only: basis === 'face_value' && low === high };
+}
+
+function nmTokens(s) {
+  return String(s ?? '').toLowerCase().replace(/euros?\b/g, 'euro').replace(/cents?\b/g, 'cent')
+    .split(/[^a-z0-9À-ɏ]+/).filter((w) => w && w.length > 0);
+}
+
+/**
+ * Rank a Numista search hit against the photo clues. -> score 0..1
+ * clues: {q, country, year} (year: number or string with 4 digits)
+ */
+function candidateScore(t, clues = {}) {
+  const qt = nmTokens(clues.q);
+  const tt = new Set(nmTokens(t?.title));
+  let s = 0;
+  if (qt.length) s += 0.45 * (qt.filter((w) => tt.has(w)).length / qt.length);
+  else s += 0.2;
+  const country = String(clues.country ?? '').toLowerCase().trim();
+  const issuer = String(t?.issuer?.name ?? '').toLowerCase();
+  if (country) { if (issuer === country || issuer.startsWith(country + ',') || issuer.includes(country)) s += 0.3; }
+  else s += 0.1;
+  const y = parseInt(String(clues.year ?? '').match(/\d{4}/)?.[0] || '', 10);
+  if (Number.isFinite(y) && t?.min_year != null) {
+    const max = t.max_year ?? t.min_year;
+    if (y >= t.min_year && y <= max) s += 0.2;
+  } else s += 0.08;
+  if (/^standard circulation/i.test(t?.object_type?.name || '')) s += 0.05;
+  return Math.max(0, Math.min(1, Math.round(s * 100) / 100));
+}
+
+/** Score -> the word shown beside the 5 dots in "Which one is it?". */
+function matchWord(score) {
+  if (score >= 0.85) return 'Strong match';
+  if (score >= 0.65) return 'Likely';
+  if (score >= 0.45) return 'Possible';
+  return 'Weak';
+}
+
+/** Asking-price stats for live listings: drops outliers (<30 % or >300 % of the median). -> {n, low, median, high} */
+function compStats(values) {
+  const v = (Array.isArray(values) ? values : []).map(Number).filter((x) => Number.isFinite(x) && x > 0).sort((a, b) => a - b);
+  const q = (arr, p) => {
+    if (!arr.length) return null;
+    const i = (arr.length - 1) * p, lo = Math.floor(i), hi = Math.ceil(i);
+    return Math.round((arr[lo] + (arr[hi] - arr[lo]) * (i - lo)) * 100) / 100;
+  };
+  const m0 = q(v, 0.5);
+  const kept = m0 == null ? [] : v.filter((x) => x >= 0.3 * m0 && x <= 3 * m0);
+  return { n: kept.length, low: q(kept, 0.25), median: q(kept, 0.5), high: q(kept, 0.75) };
+}
+
 /* ---- src/assets/demo/images.js ---- */
 // GENERATED by tools/build.mjs from src/assets/demo/*.jpg. Do not edit by hand.
 const DEMO_IMG = {
@@ -2185,6 +2393,195 @@ function createOpenrouterEngine(settings = {}) {
   };
 }
 
+/* ---- src/engine/precise.js ---- */
+// engine/precise.js (Builder P). Precise pipeline through the Loupe Worker (keys stay server side):
+// identify (Gemini reads the photo) -> candidates (Numista catalogue, the USER confirms) -> prices (Numista by grade,
+// face-value rule, eBay asking prices when configured) -> verdict (computeDeal in main.js).
+// Extra opts: confirm(candidates, {clues, photo}) -> Promise<candidate|null>   (null = "None of these")
+
+
+
+
+/** Deployed Worker. Update after `npx wrangler deploy` prints the URL. */
+const PRECISE_API = 'https://loupe-api.mohoss1985.workers.dev';
+/** Sellers ask more than things sell for; asking-based values are discounted by this factor. */
+const PRECISE_ASK_DISCOUNT = 0.85;
+
+async function prCall(path, init = {}) {
+  const r = await fetchJson(PRECISE_API + path, init);
+  if (r.ok) return r.json || {};
+  const code = r.json?.error;
+  if (r.status === 501 && code === 'not_configured') return { not_configured: true, message: r.json?.message };
+  if (r.status === 429 || code === 'rate_limited') {
+    const s = Number(r.headers?.get?.('retry-after')) || 60;
+    throw new LoupeError('rate_limited', r.json?.message || `Free limit reached. Try again in ${s} s.`, s);
+  }
+  if (r.status === 404 && code === 'not_found') return null;
+  if (r.status === 403 && code === 'forbidden_origin') throw new LoupeError('cors', 'This page is not allowed to use the Loupe server.');
+  if (code === 'upstream_auth') throw new LoupeError('network', 'The Loupe server key was refused. The owner needs to renew it.');
+  if (r.json?.message) throw new LoupeError(r.status >= 500 ? 'network' : 'bad_output', r.json.message);
+  throw errorFromHttp(r.status, r.text, r.headers);
+}
+
+const prQs = (o) => Object.entries(o).filter(([, v]) => v != null && v !== '').map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
+
+function prMoney(n, cur) {
+  try { return new Intl.NumberFormat('en', { style: 'currency', currency: cur, minimumFractionDigits: n < 1 ? 2 : 0, maximumFractionDigits: 2 }).format(n); }
+  catch { return `${n} ${cur}`; }
+}
+
+function preciseStatus() {
+  return TARGET === 'artifact'
+    ? { ready: false, reason: 'Precise mode runs on the GitHub Pages version (the Claude page cannot reach the Loupe server).' }
+    : { ready: true };
+}
+
+function createPreciseEngine(settings = {}) {
+  return {
+    id: 'precise',
+    label: 'Precise (catalogue)',
+    caps: { grounding: true, boxes: true, confirm: true },
+
+    async appraise(images, opts = {}, onStage = () => {}) {
+      const signal = opts.signal;
+      const check = () => { if (signal?.aborted) throw new LoupeError('aborted'); };
+      const currency = opts.currency || settings.currency || 'EUR';
+      const nopts = { currency, engine: 'precise', ask: opts.ask ?? null, kind: opts.kind };
+
+      // 1. identify: Gemini reads text, date, country, denomination, maker, reference.
+      const imgs = [];
+      for (const b of (images || []).slice(0, 4)) {
+        const s = await shrink(b, 1024);
+        imgs.push({ mime: s.type || 'image/jpeg', data: await toB64(s) });
+      }
+      check();
+      const idr = await prCall('/identify', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
+        body: JSON.stringify({ images: imgs, kind: opts.kind && opts.kind !== 'auto' ? opts.kind : '', notes: opts.notes || '' }),
+      });
+      check();
+      if (idr?.not_configured) throw new LoupeError('network', idr.message || 'The Loupe server is not set up yet.');
+      const clues = idr?.clues || {};
+      let category = ['coin', 'banknote', 'watch'].includes(clues.category) ? clues.category
+        : (['coin', 'banknote', 'watch'].includes(opts.kind) ? opts.kind : 'other');
+      const grade = clues.numista_grade || gradeFromText(clues.condition_grade, clues.condition_pct);
+      const year = String(clues.year || '').match(/\d{4}/)?.[0] || '';
+
+      // 2. candidates: real catalogue entries only; the user picks one. Never price before confirmation.
+      let chosen = null, candidates = [], hidden = false;
+      if ((category === 'coin' || category === 'banknote') && (clues.search_query || clues.denomination)) {
+        // Value not printed on the visible side (e.g. German 10/20/50 cent share one design): search wide by unit,
+        // rank the guess first, and let the user pick among every value of that country and year.
+        hidden = clues.denomination_visible === false;
+        const q = hidden ? String(clues.search_query || clues.denomination).replace(/[\d.,]+/g, ' ').replace(/\s+/g, ' ').trim() : (clues.search_query || clues.denomination);
+        const cr = await prCall('/candidates?' + prQs({ q, category, country: clues.country, year, hint: hidden ? clues.denomination : '', wide: hidden ? 1 : '' }), { signal });
+        check();
+        candidates = cr?.candidates || [];
+        if (candidates.length) {
+          if (typeof opts.confirm === 'function') chosen = await opts.confirm(candidates, { clues, photo: images?.[0] || null, hidden });
+          else chosen = !hidden && candidates[0].score >= 0.85 ? candidates[0] : null;
+          check();
+        }
+      }
+
+      const base = {
+        category,
+        name: chosen ? `${chosen.title}, ${chosen.issuer}${year ? ', ' + year : ''}` : (clues.name || 'Unidentified piece'),
+        maker_or_issuer: chosen?.issuer || clues.issuer_or_maker || null,
+        origin: chosen?.issuer || clues.country || null,
+        year_or_period: year || (chosen?.min_year ? `${chosen.min_year}–${chosen.max_year ?? ''}` : clues.era || null),
+        reference: clues.reference || clues.model || null,
+        confidence: chosen ? 'high' : (clues.confidence || 'low'),
+        confidence_pct: chosen ? Math.max(85, +clues.confidence_pct || 0) : (clues.confidence_pct ?? null),
+        item_box: clues.item_box,
+        checks: clues.checks || [],
+        condition_grade: NUMISTA_GRADE_LABEL[grade] || clues.condition_grade || null,
+        condition_pct: clues.condition_pct ?? null,
+        condition_notes: clues.condition_notes || [],
+        authenticity_checks: clues.authenticity_checks || [],
+        photos_to_add: clues.photos_to_add || [],
+      };
+      const a1 = normalize(base, nopts);
+      onStage('identify', stagePartial(a1, 'identify'));
+      onStage('originality', stagePartial(a1, 'originality'));
+      onStage('condition', stagePartial(a1, 'condition'));
+
+      // 3. prices: Numista by grade (+ face-value rule) and eBay asking prices, in parallel.
+      const compsQ = chosen ? `${chosen.title} ${chosen.issuer || ''} ${year}`.trim() : (clues.search_query || clues.name || '');
+      const [pr, comps] = await Promise.all([
+        chosen ? prCall('/prices?' + prQs({ type: chosen.id, year, currency }), { signal }) : Promise.resolve(null),
+        compsQ ? prCall('/comps?' + prQs({ q: compsQ, kind: category, currency }), { signal }).catch(() => null) : Promise.resolve(null),
+      ]);
+      check();
+      const liveComps = comps && !comps.not_configured && comps.n != null ? comps : null;
+
+      let low = null, mid = null, high = null, basis = 'none', summary, hint = null;
+      const sources = [];
+      let face = null;
+      if (pr) {
+        face = pr.face || null;
+        const v = valueFromGrades(pr.prices, grade, face, pr.currency);
+        if (v.mid != null) { low = v.low; mid = v.mid; high = v.high; basis = v.basis === 'face_value' ? 'face_value' : 'catalogue'; }
+        sources.push({ title: `Numista: ${pr.type?.title || chosen.title} (${pr.type?.issuer || chosen.issuer})`, url: pr.source?.url || chosen.url });
+        if (basis === 'face_value') {
+          const fv = prMoney(face.value, face.currency || currency);
+          summary = `Face value: ${fv}. Everyday circulation coin, worth its face value. Check the year and mint mark for rare issues.`;
+          hint = `Don't pay more than face value (${fv}).`;
+        } else if (basis === 'catalogue') {
+          summary = `Catalogue value at ${NUMISTA_GRADE_LABEL[v.grade] || v.grade}: ${prMoney(mid, pr.currency)} (Numista price guide, not a sale).`;
+        } else summary = 'Found in the catalogue, but Numista has no price for this issue yet.';
+      }
+      if (mid == null && liveComps && liveComps.n >= 5) {
+        low = Math.round(liveComps.low * PRECISE_ASK_DISCOUNT * 100) / 100;
+        mid = Math.round(liveComps.median * PRECISE_ASK_DISCOUNT * 100) / 100;
+        high = Math.round(liveComps.high * PRECISE_ASK_DISCOUNT * 100) / 100;
+        basis = 'asking_listings';
+        summary = `Based on ${liveComps.n} live listings (asking prices, not sold), lowered ${Math.round((1 - PRECISE_ASK_DISCOUNT) * 100)} % for what usually sells.`;
+      }
+      if (liveComps) sources.push({ title: `eBay live listings (${liveComps.n})`, url: liveComps.source?.url });
+      if (mid == null && !summary) {
+        summary = category === 'watch' || category === 'other'
+          ? (comps?.not_configured ? 'Price comparisons from eBay coming soon. Watches have no free catalogue price, so no price is shown yet.' : 'Not enough live listings to price this piece.')
+          : (candidates.length ? 'You did not pick a catalogue match, so no price is shown. Try another photo of both sides.' : 'No catalogue match found. Try a sharper photo of both sides.');
+      }
+
+      const a = normalize({
+        ...base,
+        currency: pr?.currency || currency,
+        value_low: low, value_mid: mid, value_high: high,
+        summary, negotiation_hint: hint, sources,
+      }, nopts);
+      a.id = a1.id; a.at = a1.at;
+      a.price_basis = basis; // 'catalogue' | 'face_value' | 'asking_listings' | 'none'
+      a.face_value = face && face.applies ? { value: face.value, currency: face.currency, text: face.text } : null;
+      a.catalogue = pr ? { ...pr.type, issue: pr.issue, checked_at: pr.checked_at, grade } : null;
+      a.grade_prices = pr ? { currency: pr.currency, prices: pr.prices, grade } : null;
+      a.comps = liveComps;
+      a.comps_status = comps?.not_configured ? 'not_configured' : (liveComps ? 'ok' : 'none');
+      a.clues = { country: clues.country || null, denomination: clues.denomination || null, year: clues.year || null, legend: clues.legend || null, model: idr?.model || null };
+      onStage('resale', stagePartial(a, 'resale'));
+      return a;
+    },
+
+    async scanTray(image, opts = {}) {
+      const s = await shrink(image, 1280);
+      const r = await prCall('/identify', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: opts.signal,
+        body: JSON.stringify({ mode: 'tray', images: [{ mime: s.type || 'image/jpeg', data: await toB64(s) }] }),
+      });
+      return normalizeTray(r?.tray || {}, { currency: opts.currency, engine: 'precise' });
+    },
+
+    async test() {
+      try {
+        const h = await prCall('/health');
+        if (!h?.ok) return { ok: false, error: 'The Loupe server did not answer.' };
+        return { ok: !!(h.numista && h.gemini), model: `Numista ${h.numista ? '✓' : '✗'} · Gemini ${h.gemini ? '✓' : '✗'} · eBay ${h.ebay ? '✓' : 'not set up'}` };
+      } catch (e) { return { ok: false, error: e.message }; }
+    },
+  };
+}
+
 /* ---- src/engine/index.js ---- */
 // engine/index.js (Builder B). One adapter over every engine.
 
@@ -2192,19 +2589,21 @@ function createOpenrouterEngine(settings = {}) {
 
 
 
-const ENGINES = ['claude', 'gemini', 'openrouter', 'demo'];
+
+const ENGINES = ['precise', 'claude', 'gemini', 'openrouter', 'demo'];
 
 /** Model choices per engine (first = default). Shown in the Settings dropdown. */
 const MODELS = {
+  precise: ['catalogue'],
   claude: ['default'],
   gemini: GEMINI_MODELS,
   openrouter: OPENROUTER_MODELS,
   demo: ['demo'],
 };
 
-/** Engines offered in Settings for this build. Artifact: Claude only. */
+/** Engines offered in Settings for this build. Artifact: Claude only (it cannot reach the Worker). Pages: precise first (default). */
 function availableEngines() {
-  return TARGET === 'artifact' ? ['claude', 'demo'] : ['demo', 'gemini', 'openrouter'];
+  return TARGET === 'artifact' ? ['claude', 'demo'] : ['precise', 'demo', 'gemini', 'openrouter'];
 }
 
 function ixDemoForced() {
@@ -2215,6 +2614,7 @@ function ixDemoForced() {
 function engineStatus(id) {
   switch (id) {
     case 'demo': return { ready: true };
+    case 'precise': return preciseStatus();
     case 'claude': return TARGET === 'artifact' ? claudeStatus() : { ready: false, reason: 'Claude runs only inside the Claude artifact.' };
     case 'gemini': return geminiStatus();
     case 'openrouter': return openrouterStatus();
@@ -2230,6 +2630,7 @@ async function engineLimits(id) {
 
 function createEngine(id, settings = {}) {
   switch (id) {
+    case 'precise': return createPreciseEngine(settings);
     case 'claude': return createClaudeEngine(settings);
     case 'gemini': return createGeminiEngine(settings);
     case 'openrouter': return createOpenrouterEngine(settings);
@@ -2237,12 +2638,14 @@ function createEngine(id, settings = {}) {
   }
 }
 
-/** ?demo=1 -> demo; artifact + window.claude.use -> claude; else the saved choice if ready; else demo. */
+/** ?demo=1 -> demo; artifact + window.claude.use -> claude; else the saved choice if ready;
+ * else precise on Pages (the default), demo in the artifact. */
 function pickEngine(settings = {}) {
   if (ixDemoForced()) return createDemoEngine(settings);
   if (TARGET === 'artifact' && globalThis.window?.claude?.use && settings.engine !== 'demo') return createClaudeEngine(settings);
   const id = settings.engine;
   if (id && id !== 'claude' && ENGINES.includes(id) && engineStatus(id).ready) return createEngine(id, settings);
+  if (TARGET !== 'artifact' && preciseStatus().ready) return createPreciseEngine(settings);
   return createDemoEngine(settings);
 }
 
@@ -2979,7 +3382,8 @@ const UI_ICON_PATHS = {
 function uiMoney(n, cur) {
   if (n == null || n === '' || isNaN(n)) return '—';
   try {
-    return new Intl.NumberFormat(undefined, { style: 'currency', currency: cur || 'USD', currencyDisplay: 'narrowSymbol', maximumFractionDigits: 0 }).format(+n);
+    const small = Math.abs(+n) < 10 && !Number.isInteger(+n); // €0.20 must not round to €0
+    return new Intl.NumberFormat(undefined, { style: 'currency', currency: cur || 'USD', currencyDisplay: 'narrowSymbol', minimumFractionDigits: small ? 2 : 0, maximumFractionDigits: small ? 2 : 0 }).format(+n);
   } catch { return fmt(n, cur); }
 }
 
@@ -3159,6 +3563,98 @@ function createHud(rootEl) {
   return api;
 }
 
+/* ---- src/ui/confirm.js ---- */
+// ui/confirm.js (Builder P). "Which one is it?" picker (research/04-ux-audit.md, Screen A).
+// confirmCandidates(candidates, {clues, photo, signal}) -> Promise<candidate|null>
+//   resolves the chosen catalogue entry, null for "None of these", rejects LoupeError('aborted') on Retake/Escape/abort.
+// Plain semantic markup with simple class names: the designer restyles it later.
+
+
+function cfDots(score) {
+  const n = Math.max(1, Math.min(5, Math.round((score ?? 0) * 5)));
+  return '●'.repeat(n) + '○'.repeat(5 - n);
+}
+
+function cfYears(c) {
+  if (c.min_year == null) return '';
+  return c.max_year != null && c.max_year !== c.min_year ? `${c.min_year}–${c.max_year}` : String(c.min_year);
+}
+
+function confirmCandidates(candidates, { clues = {}, photo = null, signal = null, hidden = false } = {}) {
+  return new Promise((resolve, reject) => {
+    const list = (candidates || []).slice(0, 8);
+    const prevFocus = document.activeElement;
+    const photoUrl = photo instanceof Blob ? URL.createObjectURL(photo) : null;
+    const read = [hidden ? '' : clues.denomination, clues.country, clues.year].filter(Boolean).join(' · ');
+    const pre = !hidden && list.length && list[0].score >= 0.9 && (list[1]?.score ?? 0) <= 0.5 ? 0 : -1;
+    const close2 = list.length > 1 && Math.abs((list[0].score ?? 0) - (list[1].score ?? 0)) <= 0.1;
+
+    const root = document.createElement('div');
+    root.className = 'confirm';
+    root.setAttribute('role', 'dialog');
+    root.setAttribute('aria-modal', 'true');
+    root.setAttribute('aria-labelledby', 'cf-title');
+    root.innerHTML = `<div class="confirm-card">
+      <header class="confirm-bar">
+        <button type="button" class="btn ghost" data-cf="retake">‹ Retake</button>
+        <h2 id="cf-title">Which one is it?</h2>
+      </header>
+      <div class="confirm-photo">
+        ${photoUrl ? `<img src="${photoUrl}" alt="Your photo">` : ''}
+        <p><b>Your photo</b>${read ? `<small>We read: ${esc(read)}</small>` : ''}</p>
+      </div>
+      <p class="confirm-lbl" id="cf-lbl">Closest catalogue matches</p>
+      <div class="confirm-list" role="radiogroup" aria-labelledby="cf-lbl">
+        ${list.map((c, i) => `<label class="confirm-row">
+          <input type="radio" name="cf-pick" value="${i}" ${i === pre ? 'checked' : ''}>
+          <span class="confirm-imgs">
+            ${c.obverse_thumbnail ? `<img src="${esc(c.obverse_thumbnail)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}
+            ${c.reverse_thumbnail ? `<img src="${esc(c.reverse_thumbnail)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}
+          </span>
+          <span class="confirm-text">
+            <b>${esc(c.title)}${c.issuer ? `, ${esc(c.issuer)}` : ''}</b>
+            <small>${esc([cfYears(c), c.object_type].filter(Boolean).join(' · '))}</small>
+            <small class="confirm-match"><span aria-hidden="true">${cfDots(c.score)}</span> ${esc(c.match || '')}${i === pre ? ' · Looks like this one' : ''}</small>
+            <small class="confirm-credit">Image: Numista · <a href="${esc(c.url)}" target="_blank" rel="noopener">catalogue entry</a></small>
+          </span>
+        </label>`).join('')}
+      </div>
+      ${hidden ? '<p class="confirm-tip">The value is not printed on this side, so check the size and colour, or add a photo of the other side.</p>' : ''}
+      ${close2 && !hidden ? '<p class="confirm-tip">Tip: two matches are close. A photo of the other side makes it surer.</p>' : ''}
+      <footer class="confirm-foot">
+        <button type="button" class="btn ghost" data-cf="none">None of these</button>
+        <button type="button" class="btn pri" data-cf="ok" ${pre < 0 ? 'disabled' : ''}>Confirm</button>
+      </footer>
+      <p class="disc">Catalogue data and images: Numista. Prices are looked up only after you confirm.</p>
+    </div>`;
+    document.body.appendChild(root);
+
+    const okBtn = root.querySelector('[data-cf=ok]');
+    const done = (fn, v) => {
+      signal?.removeEventListener?.('abort', onAbort);
+      document.removeEventListener('keydown', onKey, true);
+      root.remove();
+      if (photoUrl) URL.revokeObjectURL(photoUrl);
+      try { prevFocus?.focus?.(); } catch {}
+      fn(v);
+    };
+    const onAbort = () => done(reject, new LoupeError('aborted'));
+    const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); onAbort(); } };
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+    document.addEventListener('keydown', onKey, true);
+
+    root.querySelectorAll('input[name=cf-pick]').forEach((r) => r.addEventListener('change', () => { okBtn.disabled = false; }));
+    root.querySelector('[data-cf=retake]').addEventListener('click', onAbort);
+    root.querySelector('[data-cf=none]').addEventListener('click', () => done(resolve, null));
+    okBtn.addEventListener('click', () => {
+      const v = root.querySelector('input[name=cf-pick]:checked')?.value;
+      if (v == null) return;
+      done(resolve, list[+v]);
+    });
+    (root.querySelector('input[name=cf-pick]:checked') || root.querySelector('input[name=cf-pick]') || okBtn).focus();
+  });
+}
+
 /* ---- src/ui/sheet.js ---- */
 // ui/sheet.js (Builder A). Result sheet: peek 30 % / half 60 % / full 92 % on phones, a 400px panel on desktop.
 // Verdict first, detail one drag away (DESIGN_SPEC §4.3, §4.4). Emits bubbling 'loupe:*' events for main.js.
@@ -3194,6 +3690,37 @@ function rangeBarHtml(a, deal) {
     <div class="range-lbl" aria-hidden="true"><span>${esc(uiMoney(min, c))}</span><span>${esc(uiMoney(max, c))}</span></div>
     ${note ? `<p class="range-note" aria-hidden="true">${esc(note)}</p>` : ''}
   </div>`;
+}
+
+/** Precise engine block (Builder P): face value, Numista prices by grade, eBay asking prices. Empty for other engines. */
+function preciseHtml(a) {
+  if (!a || a.engine !== 'precise') return '';
+  const out = [];
+  const cat = a.catalogue, gp = a.grade_prices, comps = a.comps;
+  if (a.face_value && a.face_value.value != null) {
+    out.push(`<p class="face-value"><b>Face value: ${esc(uiMoney(a.face_value.value, a.face_value.currency || a.currency))}</b>${a.price_basis === 'face_value' ? ' · worth face value, don\'t pay more' : ''}</p>`);
+  }
+  if (cat) {
+    const issue = cat.issue;
+    out.push(`<p class="cat-line">${cat.obverse_thumbnail ? `<img src="${esc(cat.obverse_thumbnail)}" alt="" width="48" height="48" loading="lazy" referrerpolicy="no-referrer">` : ''}
+      <span><b>${esc(cat.title)}</b>, ${esc(cat.issuer || '')}${issue?.year ? ` · ${esc(issue.year)}` : ''}${issue?.mintage ? ` · mintage ${esc(Number(issue.mintage).toLocaleString('en'))}` : ''}${cat.composition ? `<small>${esc(cat.composition)}</small>` : ''}</span></p>`);
+  }
+  if (gp?.prices?.length) {
+    out.push(`<table class="grades"><caption>Numista price guide by grade (${esc(gp.currency)})</caption>
+      <thead><tr><th scope="col">Grade</th><th scope="col">Value</th></tr></thead>
+      <tbody>${gp.prices.map((p) => `<tr${p.grade === gp.grade ? ' class="on" aria-current="true"' : ''}><th scope="row">${esc(p.grade.toUpperCase())}${p.grade === gp.grade ? ' (yours)' : ''}</th><td>${esc(uiMoney(p.price, gp.currency))}</td></tr>`).join('')}</tbody></table>`);
+  } else if (cat) out.push('<p class="muted">Numista has no prices for this issue yet.</p>');
+  if (cat) out.push(`<p class="src-line muted">Source: <a href="${esc(cat.url)}" target="_blank" rel="noopener">Numista</a>${cat.checked_at ? `, checked ${esc(String(cat.checked_at).slice(0, 10))}` : ''}. A price guide, not sold prices.</p>`);
+  if (comps) {
+    out.push(`<h4 class="comps-h">Live listings: asking prices, not sold</h4>
+      <p>${comps.n} listings${comps.median != null ? ` · median ${esc(uiMoney(comps.median, comps.currency))} · range ${esc(uiMoney(comps.low, comps.currency))}–${esc(uiMoney(comps.high, comps.currency))}` : ''}</p>
+      ${comps.items?.length ? `<ul class="comps">${comps.items.map((it) => `<li><a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.title)}</a> <b>${esc(uiMoney(it.price, it.currency))}</b>${it.condition ? ` <small>${esc(it.condition)}</small>` : ''}</li>`).join('')}</ul>` : ''}
+      <p class="src-line muted">Source: eBay (${esc(comps.marketplace || '')}), checked ${esc(String(comps.checked_at || '').slice(0, 10))}.</p>`);
+  } else if (a.comps_status === 'not_configured') {
+    out.push(`<p class="comps-soon">Price comparisons from eBay coming soon; showing ${cat ? 'catalogue prices' : 'what the photo shows'}.</p>`);
+  }
+  if (!out.length) return '';
+  return `<section class="sec precise" aria-labelledby="sh-cat"><h3 id="sh-cat">${cat ? 'Catalogue value' : 'Market data'}</h3>${out.join('\n')}</section>`;
 }
 
 function sheetPct(x) { return x == null ? '—' : Math.round(x) + ' %'; }
@@ -3276,6 +3803,7 @@ function createSheet(rootEl) {
     return `<div class="sheet-peek">
       ${top}
       ${v && v !== 'BUY' ? `<p class="verline">${esc(verdictLine(deal, a))}</p>` : ''}
+      ${a.face_value && a.price_basis === 'face_value' ? `<p class="face-value"><b>Face value: ${esc(uiMoney(a.face_value.value, a.face_value.currency || c))}</b></p>` : ''}
       ${askInline}
       <div class="keynums">
         <div><small>Pay up to</small><b>${esc(uiMoney(deal?.max_pay, c))}</b></div>
@@ -3314,6 +3842,7 @@ function createSheet(rootEl) {
       ${a.summary ? `<p class="summary">${esc(a.summary)}</p>` : ''}
       ${basisBadge}${notice}
     </section>
+    ${preciseHtml(a)}
     ${checks.length ? `<section class="sec" aria-labelledby="sh-orig"><h3 id="sh-orig">Originality${a.original_pct != null ? ` · ${a.original_pct} %` : ''}</h3>
       <ol class="checks">${checks.map((k, i) => {
         const m = CHECK_META[k.status] || CHECK_META.unknown;
@@ -3467,6 +3996,7 @@ function sheetCurSymbol(cur) {
 const SET_CURRENCIES = ['USD', 'EUR', 'GBP', 'CHF', 'CAD', 'AUD', 'JPY', 'AED', 'MAD'];
 const SET_MARKETS = [['Global', 'Global'], ['Europe', 'Europe'], ['US', 'United States'], ['UK', 'United Kingdom'], ['Middle East', 'Middle East'], ['Asia', 'Asia']];
 const SET_ENGINE_INFO = {
+  precise: { label: 'Precise (catalogue)', sub: 'Real catalogue entries and prices (Numista), no key needed. You confirm the match.' },
   claude: { label: 'Claude', sub: 'Built into this Claude page. Photos go to Claude.' },
   demo: { label: 'Demo', sub: 'Sample results, no network, no key.' },
   gemini: { label: 'Gemini', sub: 'Your Google AI Studio key. Live Google Search prices.', keyUrl: 'https://aistudio.google.com/apikey', keyName: 'Gemini key' },
@@ -3757,6 +4287,7 @@ function renderCollection(rootEl, store, { onOpen = () => {} } = {}) {
 
 
 
+
 globalThis.TARGET ??= 'pages';
 
 const mnEl = (id) => document.getElementById(id);
@@ -4007,6 +4538,8 @@ function mnOpts(extra = {}) {
     live: !!mn.settings.live,
     signal: mn.scan?.signal,
     ask: demo && (mn.ask == null || mn.askAuto) ? undefined : mn.ask,
+    // precise engine: the user confirms the catalogue match before any price lookup
+    confirm: (cands, ctx) => confirmCandidates(cands, { ...ctx, signal: extra.signal || mn.scan?.signal }),
     ...extra,
   };
 }

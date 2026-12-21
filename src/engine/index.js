@@ -3,20 +3,22 @@ import { createDemoEngine } from './demo.js';
 import { createClaudeEngine, claudeStatus } from './claude.js';
 import { createGeminiEngine, geminiStatus, GEMINI_MODELS } from './gemini.js';
 import { createOpenrouterEngine, openrouterStatus, openrouterLimits, OPENROUTER_MODELS } from './openrouter.js';
+import { createPreciseEngine, preciseStatus } from './precise.js';
 
-export const ENGINES = ['claude', 'gemini', 'openrouter', 'demo'];
+export const ENGINES = ['precise', 'claude', 'gemini', 'openrouter', 'demo'];
 
 /** Model choices per engine (first = default). Shown in the Settings dropdown. */
 export const MODELS = {
+  precise: ['catalogue'],
   claude: ['default'],
   gemini: GEMINI_MODELS,
   openrouter: OPENROUTER_MODELS,
   demo: ['demo'],
 };
 
-/** Engines offered in Settings for this build. Artifact: Claude only. */
+/** Engines offered in Settings for this build. Artifact: Claude only (it cannot reach the Worker). Pages: precise first (default). */
 export function availableEngines() {
-  return TARGET === 'artifact' ? ['claude', 'demo'] : ['demo', 'gemini', 'openrouter'];
+  return TARGET === 'artifact' ? ['claude', 'demo'] : ['precise', 'demo', 'gemini', 'openrouter'];
 }
 
 function ixDemoForced() {
@@ -27,6 +29,7 @@ function ixDemoForced() {
 export function engineStatus(id) {
   switch (id) {
     case 'demo': return { ready: true };
+    case 'precise': return preciseStatus();
     case 'claude': return TARGET === 'artifact' ? claudeStatus() : { ready: false, reason: 'Claude runs only inside the Claude artifact.' };
     case 'gemini': return geminiStatus();
     case 'openrouter': return openrouterStatus();
@@ -42,6 +45,7 @@ export async function engineLimits(id) {
 
 export function createEngine(id, settings = {}) {
   switch (id) {
+    case 'precise': return createPreciseEngine(settings);
     case 'claude': return createClaudeEngine(settings);
     case 'gemini': return createGeminiEngine(settings);
     case 'openrouter': return createOpenrouterEngine(settings);
@@ -49,14 +53,16 @@ export function createEngine(id, settings = {}) {
   }
 }
 
-/** ?demo=1 -> demo; artifact + window.claude.use -> claude; else the saved choice if ready; else demo. */
+/** ?demo=1 -> demo; artifact + window.claude.use -> claude; else the saved choice if ready;
+ * else precise on Pages (the default), demo in the artifact. */
 export function pickEngine(settings = {}) {
   if (ixDemoForced()) return createDemoEngine(settings);
   if (TARGET === 'artifact' && globalThis.window?.claude?.use && settings.engine !== 'demo') return createClaudeEngine(settings);
   const id = settings.engine;
   if (id && id !== 'claude' && ENGINES.includes(id) && engineStatus(id).ready) return createEngine(id, settings);
+  if (TARGET !== 'artifact' && preciseStatus().ready) return createPreciseEngine(settings);
   return createDemoEngine(settings);
 }
 
 // Re-exports so UI modules can import every engine factory from one place (dev ES-module mode).
-export { createDemoEngine, createClaudeEngine, createGeminiEngine, createOpenrouterEngine };
+export { createDemoEngine, createClaudeEngine, createGeminiEngine, createOpenrouterEngine, createPreciseEngine };

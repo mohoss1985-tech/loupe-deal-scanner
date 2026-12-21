@@ -419,3 +419,34 @@ body:not([data-route=collection]) #view-collection,body:not([data-route=settings
   .sheet{transition:none}
 }
 @keyframes fadeonly{from{opacity:0}to{opacity:1}}
+
+/* ---- Builder P: "Which one is it?" picker + precise block (minimal; designer restyles) ---- */
+.confirm{position:fixed;inset:0;z-index:100;display:grid;place-items:end center;background:rgb(0 0 0/.55);padding:0}
+.confirm-card{width:min(560px,100%);max-height:92dvh;overflow:auto;background:var(--surface);color:var(--ink);border-radius:var(--r-sheet) var(--r-sheet) 0 0;padding:12px 16px calc(16px + var(--safe-b))}
+@media (min-width:960px){.confirm{place-items:center}.confirm-card{border-radius:var(--r-card)}}
+.confirm-bar{display:flex;align-items:center;gap:8px;min-height:44px}
+.confirm-bar h2{font:400 22px/1.2 var(--f-display);margin:0}
+.confirm-photo{display:flex;gap:12px;align-items:center;margin:8px 0}
+.confirm-photo img{width:96px;height:96px;object-fit:cover;border-radius:var(--r-row)}
+.confirm-photo small,.confirm-text small{display:block;color:var(--mute)}
+.confirm-lbl{font-size:14px;color:var(--mute);margin:12px 0 6px}
+.confirm-list{display:grid;gap:8px}
+.confirm-row{display:flex;gap:10px;align-items:center;min-height:72px;padding:8px;border:1px solid var(--line);border-radius:var(--r-row);cursor:pointer}
+.confirm-row:has(input:checked){outline:2px solid var(--brass);outline-offset:-1px}
+.confirm-imgs{display:flex;gap:4px;flex:none}
+.confirm-imgs img{width:56px;height:56px;object-fit:contain;border-radius:8px;background:var(--bg)}
+.confirm-text{min-width:0}
+.confirm-foot{display:flex;justify-content:space-between;gap:8px;margin-top:12px}
+.confirm-foot .btn{min-height:44px}
+.confirm-tip{margin-top:8px;color:var(--mute)}
+.face-value{font-size:18px;margin:6px 0}
+.cat-line{display:flex;gap:10px;align-items:center}
+.cat-line img{border-radius:8px;object-fit:contain}
+.cat-line small{display:block;color:var(--mute)}
+.grades{width:100%;border-collapse:collapse;margin:8px 0;font-variant-numeric:tabular-nums}
+.grades caption{text-align:left;color:var(--mute);font-size:13px;padding-bottom:4px}
+.grades th,.grades td{text-align:left;padding:4px 6px;border-bottom:1px solid var(--line)}
+.grades td{text-align:right}
+.grades tr.on{background:color-mix(in oklab,var(--brass) 18%,transparent);font-weight:600}
+.comps{padding-left:18px}
+.comps-h{margin-top:12px}

@@ -34,6 +34,37 @@ export function rangeBarHtml(a, deal) {
   </div>`;
 }
 
+/** Precise engine block (Builder P): face value, Numista prices by grade, eBay asking prices. Empty for other engines. */
+export function preciseHtml(a) {
+  if (!a || a.engine !== 'precise') return '';
+  const out = [];
+  const cat = a.catalogue, gp = a.grade_prices, comps = a.comps;
+  if (a.face_value && a.face_value.value != null) {
+    out.push(`<p class="face-value"><b>Face value: ${esc(uiMoney(a.face_value.value, a.face_value.currency || a.currency))}</b>${a.price_basis === 'face_value' ? ' · worth face value, don\'t pay more' : ''}</p>`);
+  }
+  if (cat) {
+    const issue = cat.issue;
+    out.push(`<p class="cat-line">${cat.obverse_thumbnail ? `<img src="${esc(cat.obverse_thumbnail)}" alt="" width="48" height="48" loading="lazy" referrerpolicy="no-referrer">` : ''}
+      <span><b>${esc(cat.title)}</b>, ${esc(cat.issuer || '')}${issue?.year ? ` · ${esc(issue.year)}` : ''}${issue?.mintage ? ` · mintage ${esc(Number(issue.mintage).toLocaleString('en'))}` : ''}${cat.composition ? `<small>${esc(cat.composition)}</small>` : ''}</span></p>`);
+  }
+  if (gp?.prices?.length) {
+    out.push(`<table class="grades"><caption>Numista price guide by grade (${esc(gp.currency)})</caption>
+      <thead><tr><th scope="col">Grade</th><th scope="col">Value</th></tr></thead>
+      <tbody>${gp.prices.map((p) => `<tr${p.grade === gp.grade ? ' class="on" aria-current="true"' : ''}><th scope="row">${esc(p.grade.toUpperCase())}${p.grade === gp.grade ? ' (yours)' : ''}</th><td>${esc(uiMoney(p.price, gp.currency))}</td></tr>`).join('')}</tbody></table>`);
+  } else if (cat) out.push('<p class="muted">Numista has no prices for this issue yet.</p>');
+  if (cat) out.push(`<p class="src-line muted">Source: <a href="${esc(cat.url)}" target="_blank" rel="noopener">Numista</a>${cat.checked_at ? `, checked ${esc(String(cat.checked_at).slice(0, 10))}` : ''}. A price guide, not sold prices.</p>`);
+  if (comps) {
+    out.push(`<h4 class="comps-h">Live listings: asking prices, not sold</h4>
+      <p>${comps.n} listings${comps.median != null ? ` · median ${esc(uiMoney(comps.median, comps.currency))} · range ${esc(uiMoney(comps.low, comps.currency))}–${esc(uiMoney(comps.high, comps.currency))}` : ''}</p>
+      ${comps.items?.length ? `<ul class="comps">${comps.items.map((it) => `<li><a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.title)}</a> <b>${esc(uiMoney(it.price, it.currency))}</b>${it.condition ? ` <small>${esc(it.condition)}</small>` : ''}</li>`).join('')}</ul>` : ''}
+      <p class="src-line muted">Source: eBay (${esc(comps.marketplace || '')}), checked ${esc(String(comps.checked_at || '').slice(0, 10))}.</p>`);
+  } else if (a.comps_status === 'not_configured') {
+    out.push(`<p class="comps-soon">Price comparisons from eBay coming soon; showing ${cat ? 'catalogue prices' : 'what the photo shows'}.</p>`);
+  }
+  if (!out.length) return '';
+  return `<section class="sec precise" aria-labelledby="sh-cat"><h3 id="sh-cat">${cat ? 'Catalogue value' : 'Market data'}</h3>${out.join('\n')}</section>`;
+}
+
 function sheetPct(x) { return x == null ? '—' : Math.round(x) + ' %'; }
 
 /** createSheet(rootEl) -> {show(appraisal, deal, opts), showTray(tray, onPick), snap(s), hide(), onSnap(cb), focusCheck(i), setSaved(b)} */
@@ -114,6 +145,7 @@ export function createSheet(rootEl) {
     return `<div class="sheet-peek">
       ${top}
       ${v && v !== 'BUY' ? `<p class="verline">${esc(verdictLine(deal, a))}</p>` : ''}
+      ${a.face_value && a.price_basis === 'face_value' ? `<p class="face-value"><b>Face value: ${esc(uiMoney(a.face_value.value, a.face_value.currency || c))}</b></p>` : ''}
       ${askInline}
       <div class="keynums">
         <div><small>Pay up to</small><b>${esc(uiMoney(deal?.max_pay, c))}</b></div>
@@ -152,6 +184,7 @@ export function createSheet(rootEl) {
       ${a.summary ? `<p class="summary">${esc(a.summary)}</p>` : ''}
       ${basisBadge}${notice}
     </section>
+    ${preciseHtml(a)}
     ${checks.length ? `<section class="sec" aria-labelledby="sh-orig"><h3 id="sh-orig">Originality${a.original_pct != null ? ` · ${a.original_pct} %` : ''}</h3>
       <ol class="checks">${checks.map((k, i) => {
         const m = CHECK_META[k.status] || CHECK_META.unknown;
