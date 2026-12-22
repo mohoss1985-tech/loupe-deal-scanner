@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#1a0b0f">
-<meta name="version" content="2.5.0">
+<meta name="version" content="2.6.0">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23C9A24A%22 stroke-width=%222.5%22 stroke-linecap=%22round%22%3E%3Ccircle cx=%2211%22 cy=%2211%22 r=%227%22/%3E%3Cpath d=%22m20 20-4-4%22/%3E%3C/svg%3E">
 <title>Loupe: flea-market deal scanner</title>
 <meta name="description" content="Point your phone at a vintage watch, coin or banknote at a flea market. Loupe identifies it, checks originality and condition, estimates resale and tells you BUY, NEGOTIATE or PASS for the asking price.">
@@ -611,6 +611,19 @@ body.has-dialog{overflow:hidden}
 .ps-list.full .ps-site small{display:block;font-size:13px;color:var(--mute);opacity:.85;overflow-wrap:anywhere}
 .ps-kind{flex:none;padding:1px 8px;border-radius:var(--r-chip);font-size:12px;font-weight:600;border:1px solid var(--line);color:var(--mute)}
 .ps-kind.sold{background:var(--brass);border-color:var(--brass);color:var(--on-brass)}
+/* v2.6 watch reference block + coin facts: same type and colours as the rest of the sheet */
+.watchref h4{margin:14px 0 4px;font-size:15px;font-weight:600}
+.watchref p{margin:4px 0;font-size:15px;line-height:1.45}
+.watchref .ps-meta{margin-top:10px;font-size:13px}
+.wr-list{list-style:none;margin:0;padding:0;display:grid;gap:8px;font-size:15px;line-height:1.45}
+.wr-warn{margin-bottom:10px}
+.wr-warn li{display:flex;gap:8px;align-items:flex-start;color:var(--warn-t)}
+.wr-warn svg.i{flex:none;margin-top:2px}
+.wr-src{display:inline-flex;align-items:center;gap:4px;min-height:24px;font-size:13px}
+.wr-src svg.i{width:13px;height:13px;flex:none}
+.coin-facts{margin-top:14px}
+.face-value.melt a{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.face-value.melt a svg.i{width:14px;height:14px;flex:none}
 .ps-search{display:flex;flex-wrap:wrap;align-items:center;gap:2px 12px;margin-top:4px;font-size:14px}
 .ps-all{min-height:32px;padding:0;border:0;background:none;color:var(--brass-ink);font-size:13px;font-weight:600;text-decoration:underline;text-underline-offset:2px;cursor:pointer}
 .grades caption a{display:inline-flex;align-items:center;gap:3px}
@@ -2103,6 +2116,250 @@ function yearOnlyInSets(issues, year) {
   return ofYear.length > 0 && ofYear.every(isSetIssue);
 }
 
+
+// ---- v2.6 metal value ----
+const TROY_OUNCE_G = 31.1034768;
+/** "Silver (.835)" + 12 g -> {metal:'silver', symbol:'XAG', fineness:.835, fine_grams:10.02}. Null when the catalogue text
+ *  gives no fineness, or when the coin is plated, clad or bimetallic (then weight x fineness would be wrong). */
+function metalContent(composition, weight) {
+  const t = String(composition || ''), w = Number(weight);
+  if (!(w > 0) || /plat(?:ed|ing)|clad|gilt|gilded|bimetal|cent(?:er|re)|ring|core|nordic/i.test(t)) return null;
+  const m = t.match(/^\s*(silver|gold|platinum)\s*\(?\s*(?:0?\.(\d{3,4})|(\d{3})(?:\s*‰|\/1000))/i);
+  if (!m) return null;
+  const metal = m[1].toLowerCase(), fineness = Number('0.' + (m[2] || m[3]));
+  return { metal, symbol: { silver: 'XAG', gold: 'XAU', platinum: 'XPT' }[metal], fineness, fine_grams: Math.round(w * fineness * 1000) / 1000 };
+}
+/** Fine grams x spot (USD per troy ounce) x rate (currency per USD) -> money, 2 decimals. */
+function metalValue(fineGrams, spotUsdOz, perUsd) {
+  const v = (Number(fineGrams) / TROY_OUNCE_G) * Number(spotUsdOz) * Number(perUsd);
+  return Number.isFinite(v) && v > 0 ? Math.round(v * 100) / 100 : null;
+}
+/** Which issue of that year? A read mint letter decides; several mints and no letter -> the largest mintage, flagged. */
+function pickIssue(issues, year, mint = '', fromSet = false) {
+  const y = (issues || []).filter((i) => String(i.year) === String(year));
+  const pool = y.filter((i) => !!i.set === !!fromSet);
+  const list = pool.length ? pool : y;
+  if (!list.length) return { issue: null, mint_status: 'none', mints: [] };
+  const mints = [...new Set(list.map((i) => i.mint_letter).filter(Boolean))];
+  const want = String(mint || '').trim().toUpperCase();
+  const hit = want && list.find((i) => String(i.mint_letter || '').toUpperCase() === want);
+  if (hit) return { issue: hit, mint_status: 'read', mints };
+  if (mints.length < 2) return { issue: list[0], mint_status: mints.length ? 'only' : 'none', mints };
+  return { issue: [...list].sort((a, b) => (b.mintage || 0) - (a.mintage || 0))[0], mint_status: 'unread', mints };
+}
+
+/* ---- src/lib/watchref.js ---- */
+// lib/watchref.js (v2.6). What is known about watch makers and movements common on European flea markets.
+// Rules of this file: every fact carries the page it was read on (WATCH_SOURCES), opened on the `checked` day.
+// Facts are written in our own words; no text or pictures are copied. No prices here, ever. A fact that could not be
+// opened and read was left out. Movement data from Caliber Corner is partly gathered by collectors: years are "about".
+// To add an entry: open the page, write the fact, add the source id, run tools/check.mjs.
+
+const WATCH_REF_CHECKED = '2026-12-22';
+const wrWiki = (lang, page, title) => ({ name: `Wikipedia (${lang}): ${title}`, url: `https://${lang}.wikipedia.org/wiki/${page}`, licence: 'CC BY-SA 4.0' });
+const wrCC = (slug) => `https://calibercorner.com/${slug}/`;
+
+const WATCH_SOURCES = {
+  seiko: wrWiki('en', 'Seiko', 'Seiko'), omega: wrWiki('en', 'Omega_SA', 'Omega SA'), speedmaster: wrWiki('en', 'Omega_Speedmaster', 'Omega Speedmaster'),
+  seamaster: wrWiki('en', 'Omega_Seamaster', 'Omega Seamaster'), longines: wrWiki('en', 'Longines', 'Longines'), tissot: wrWiki('en', 'Tissot', 'Tissot'),
+  zenith: wrWiki('en', 'Zenith_(watchmaker)', 'Zenith'), ruhla: wrWiki('de', 'Uhrenwerke_Ruhla', 'Uhrenwerke Ruhla'), junghans: wrWiki('en', 'Junghans', 'Junghans'),
+  kienzle: wrWiki('de', 'Kienzle_Uhren', 'Kienzle Uhren'), lip: wrWiki('fr', 'Lip', 'Lip'), yema: wrWiki('fr', 'Yema', 'Yema'), yemaEn: wrWiki('en', 'Yema_(watch)', 'Yema'),
+  jaz: wrWiki('fr', 'Jaz_(entreprise)', 'Jaz'), timex: wrWiki('en', 'Timex_Group_USA', 'Timex Group USA'), bulova: wrWiki('en', 'Bulova', 'Bulova'),
+  vostok: wrWiki('en', 'Vostok_(watches)', 'Vostok'), poljot: wrWiki('en', 'Poljot', 'Poljot'), raketa: wrWiki('en', 'Raketa', 'Raketa'),
+  slava: wrWiki('en', 'Slava_watches', 'Slava watches'), pobeda: wrWiki('en', 'Pobeda_(watch)', 'Pobeda'), luch: wrWiki('en', 'Luch_(watch)', 'Luch'),
+  citizen: wrWiki('en', 'Citizen_Watch', 'Citizen Watch'), hamilton: wrWiki('en', 'Hamilton_Watch_Company', 'Hamilton Watch Company'), heuer: wrWiki('en', 'TAG_Heuer', 'TAG Heuer'),
+  rado: wrWiki('en', 'Rado_(watchmaker)', 'Rado'), mido: wrWiki('en', 'Mido_(watch)', 'Mido'), oris: wrWiki('en', 'Oris', 'Oris'), movado: wrWiki('en', 'Movado', 'Movado'),
+  eterna: wrWiki('en', 'Eterna', 'Eterna'), swatch: wrWiki('en', 'Swatch', 'Swatch'), certina: wrWiki('en', 'Certina', 'Certina'), doxa: wrWiki('en', 'Doxa_S.A.', 'Doxa'),
+  universal: wrWiki('en', 'Universal_Genève', 'Universal Genève'), eta: wrWiki('en', 'List_of_ETA_Movements', 'List of ETA movements'), etaSa: wrWiki('en', 'ETA_SA', 'ETA SA'),
+  plus9: { name: 'Plus9Time: Seiko case back information', url: 'https://www.plus9time.com/seiko-case-back-information', licence: 'cited, facts only' },
+  timexCodes: { name: 'Wikibooks: Timex date codes', url: 'https://en.wikibooks.org/wiki/Budget_Watch_Collecting/Timex_date_codes', licence: 'CC BY-SA' },
+  bulovaCodes: { name: 'Watchophilia: Bulova date codes', url: 'https://www.watchophilia.com/general-information/bulova-date-codes', licence: 'cited, facts only' },
+  longinesArchive: { name: 'Longines: History of my watch', url: 'https://www.longines.com/en-gb/customer-service/history-of-my-watch', licence: 'cited, facts only' },
+  omegaSerials: { name: 'Chronomaddox: Omega serial numbers', url: 'https://www.chronomaddox.com/omega_serial_numbers.html', licence: 'cited; the table itself is not copied' },
+  omega165: { name: 'Omega: Seamaster ST 165.0002', url: 'https://www.omegawatches.com/watch-omega-seamaster-omega-st-165-0002', licence: 'cited, facts only' },
+  omega166: { name: 'Omega: Seamaster ST 166.0002', url: 'https://www.omegawatches.com/watch-omega-seamaster-omega-st-166-0002', licence: 'cited, facts only' },
+  omega135: { name: 'Omega: Genève ST 135.0070', url: 'https://www.omegawatches.com/watch-omega-geneve-omega-st-135-0070', licence: 'cited, facts only' },
+};
+
+/** Makers. facts = history, date = how to date the watch, flags = what to look out for. Each line: [text, source id]. */
+const WATCH_BRANDS = [
+  { id: 'seiko', brand: 'Seiko', country: 'Japan',
+    facts: [['The Seiko 5 line began with the Sportsmatic 5 in 1963. The 5 stands for five features, among them the recessed crown at 4 o\'clock.', 'seiko']],
+    date: [['Case back serial number: the first digit is the last digit of the year; the second sign is the month (1 to 9, then 0 or O for October, N, D). The decade comes from the model.', 'plus9']],
+    flags: [['The case back number is caliber, dash, case (like 7009-3130). The first four digits should match the number on the movement.', 'plus9']],
+    lines: [[/\bseiko 5\b|\bsportsmatic 5\b/i, 'Seiko 5', 1963, 'seiko']] },
+  { id: 'omega', brand: 'Omega', country: 'Switzerland',
+    facts: [['Founded in 1848; the company took the name Omega in 1903.', 'omega'], ['The Seamaster line was introduced in 1948.', 'seamaster']],
+    date: [['The movement serial number gives the year to within about 1 to 2 years, using collector tables. Omega\'s own archive is more exact.', 'omegaSerials']],
+    flags: [['Speedmaster: the caliber 321 was replaced by the 861 in 1968/69. A later watch with a 321, or an earlier one with an 861, needs an explanation.', 'speedmaster', /speedmaster/i]],
+    lines: [[/\bseamaster\b/i, 'Seamaster', 1948, 'seamaster']] },
+  { id: 'longines', brand: 'Longines', country: 'Switzerland', facts: [['Founded in Saint-Imier in 1832.', 'longines']],
+    date: [['Longines keeps records by serial number and sells an archive extract for watches over 10 years old. The extract does not certify that the watch is authentic.', 'longinesArchive']] },
+  { id: 'tissot', brand: 'Tissot', country: 'Switzerland', facts: [['Founded in Le Locle in 1853; joined with Omega in the SSIH group in 1930.', 'tissot'], ['Tissot made a plastic watch in 1971 (Idea 2001) and a stone one in 1985 (RockWatch).', 'tissot']],
+    flags: [['PRX: the first one came out in 1978 and was dropped in the 1980s, so a PRX is either from then or a modern reissue.', 'tissot', /\bprx\b/i]], lines: [[/\bprx\b/i, 'PRX', 1978, 'tissot']] },
+  { id: 'zenith', brand: 'Zenith', country: 'Switzerland', facts: [['The El Primero automatic chronograph was shown on 10 January 1969.', 'zenith'], ['Under Zenith Radio Company (from 1972) mechanical movements were stopped in favour of quartz.', 'zenith']],
+    lines: [[/\bel primero\b/i, 'El Primero', 1969, 'zenith']] },
+  { id: 'ruhla', brand: 'Ruhla', aliases: ['UMF', 'UMF Ruhla', 'Eurochron', 'Uhrenwerke Ruhla', 'Thiel'], country: 'Germany (GDR)',
+    facts: [['Made in Thuringia. Watches with the caliber 24 were sold more than 100 million times between 1963 and 1991, so most are common.', 'ruhla']],
+    date: [['Dial name: UMF belongs to the state firm formed in 1952; "ruhla" is the sign of the combine formed on 1 March 1967.', 'ruhla']] },
+  { id: 'junghans', brand: 'Junghans', country: 'Germany', facts: [['Founded in Schramberg in 1861.', 'junghans'], ['The first wristwatch by the designer Max Bill came out in 1961.', 'junghans'], ['The Mega 1 of 1990 was the first radio-controlled wristwatch.', 'junghans']],
+    lines: [[/\bmax bill\b/i, 'Max Bill', 1961, 'junghans'], [/\bmega\b/i, 'Mega', 1990, 'junghans']] },
+  { id: 'kienzle', brand: 'Kienzle', country: 'Germany', facts: [['Founded in Schwenningen in 1822. The hard-wearing "Strapazier" wristwatch came out in 1931, the "Volksautomatik" movement in 1956.', 'kienzle']],
+    lines: [[/\bvolksautomatik\b/i, 'Volksautomatik', 1956, 'kienzle']] },
+  { id: 'lip', brand: 'Lip', country: 'France', facts: [['From Besançon. The T18 movement dates from 1933; the electric "Electronic" watch was made in series from 1958; the first French quartz watches followed in 1973.', 'lip']],
+    flags: [['The original firm was liquidated in 1977. The name was sold and revived several times, and older models were reissued: check which period the watch is from.', 'lip']],
+    lines: [[/\belectronic\b/i, 'Electronic', 1958, 'lip']] },
+  { id: 'yema', brand: 'Yema', country: 'France', facts: [['Founded in Besançon in 1948.', 'yema'], ['The Superman diving watch was launched in 1963.', 'yemaEn']],
+    flags: [['The brand has belonged to Montres Ambre since 2009 and still makes a Superman: old and new share the name.', 'yema', /superman/i]], lines: [[/\bsuperman\b/i, 'Superman', 1963, 'yemaEn']] },
+  { id: 'jaz', brand: 'Jaz', country: 'France', facts: [['Founded in Paris in 1919 and best known for alarm clocks (the first one in 1921); it also made watches.', 'jaz']] },
+  { id: 'timex', brand: 'Timex', country: 'United States', facts: [['The Timex brand was launched in 1950.', 'timex']],
+    date: [['About 1963 to 1993: tiny digits at the bottom of the dial. The last two are the year; the ones before are the movement number.', 'timexCodes']] },
+  { id: 'bulova', brand: 'Bulova', country: 'United States', facts: [['Founded in New York in 1875; owned by Citizen since the end of 2007.', 'bulova'], ['The Accutron, on sale since October 1960, uses a 360 Hz tuning fork: a working one hums.', 'bulova', /accutron/i]],
+    date: [['Letter plus digit on the case back or movement: L is the 1950s, M the 1960s, N the 1970s, P the 1980s, T the 1990s. M4 is 1964.', 'bulovaCodes']], lines: [[/\baccutron\b/i, 'Accutron', 1960, 'bulova']] },
+  { id: 'vostok', brand: 'Vostok', aliases: ['Wostok', 'Boctok', 'Восток'], country: 'Russia (USSR)',
+    facts: [['Komandirskie watches date from 1965, the Amfibia diving watch from 1967. All models carry the name Vostok since 1969.', 'vostok']],
+    flags: [['Many fake Vostok watches were made by third parties in Western Europe and the US. Compare the movement number with the calibers on the linked page.', 'vostok']],
+    lines: [[/\bkomandirsk/i, 'Komandirskie', 1965, 'vostok'], [/\bam(ph|f)ibi/i, 'Amfibia', 1967, 'vostok']] },
+  { id: 'poljot', brand: 'Poljot', aliases: ['Poliot', 'Полёт', 'Полет'], country: 'Russia (USSR)', facts: [['Brand of the First Moscow Watch Factory (founded in 1930), used since 1964.', 'poljot']], lines: [[/\bpoljot\b/i, 'Poljot name', 1964, 'poljot']] },
+  { id: 'raketa', brand: 'Raketa', aliases: ['Ракета'], country: 'Russia (USSR)', facts: [['Made since 1961 by the Petrodvorets factory in Saint Petersburg.', 'raketa']], lines: [[/\braketa\b/i, 'Raketa name', 1961, 'raketa']] },
+  { id: 'slava', brand: 'Slava', aliases: ['Слава'], country: 'Russia (USSR)', facts: [['Everyday watches from the Second Moscow Watch Factory; the Slava name appeared in the 1950s.', 'slava']] },
+  { id: 'pobeda', brand: 'Pobeda', aliases: ['Победа'], country: 'Russia (USSR)', facts: [['The first public model came out in March 1946, with a simple 15-jewel movement based on a French Lip design. Several Soviet factories made it.', 'pobeda']], lines: [[/\bpobeda\b/i, 'Pobeda name', 1946, 'pobeda']] },
+  { id: 'luch', brand: 'Luch', aliases: ['Луч'], country: 'Belarus (USSR)', facts: [['Made by the Minsk watch plant, which was founded in 1953 and has made watches since 1955.', 'luch']] },
+  { id: 'citizen', brand: 'Citizen', country: 'Japan', facts: [['The company began as a research institute in 1918 and has been called Citizen since 1930. Its Miyota branch makes movements for many other brands.', 'citizen']] },
+  { id: 'hamilton', brand: 'Hamilton', country: 'United States, later Switzerland', facts: [['Founded in 1892. The Electric 500 of 1957 was the first electric watch.', 'hamilton']],
+    date: [['American production ended in 1969; later watches were made in Switzerland.', 'hamilton']] },
+  { id: 'heuer', brand: 'Heuer', aliases: ['TAG Heuer'], country: 'Switzerland', facts: [['Founded in 1860. The Autavia wristwatch dates from 1962, the Carrera from 1963.', 'heuer']],
+    date: [['The name TAG Heuer exists only since 1985; before that the dial says Heuer.', 'heuer']], lines: [[/\btag heuer\b/i, 'TAG Heuer name', 1985, 'heuer'], [/\bcarrera\b/i, 'Carrera', 1963, 'heuer']] },
+  { id: 'rado', brand: 'Rado', country: 'Switzerland', facts: [['Watches carry the name Rado since 1954. The DiaStar of 1962 has a scratch-resistant hardmetal case and a sapphire crystal.', 'rado']], lines: [[/\bdiastar\b/i, 'DiaStar', 1962, 'rado']] },
+  { id: 'mido', brand: 'Mido', country: 'Switzerland', facts: [['Founded in 1918. The Multifort of 1934 was its first automatic.', 'mido']], lines: [[/\bmultifort\b/i, 'Multifort', 1934, 'mido']] },
+  { id: 'oris', brand: 'Oris', country: 'Switzerland', facts: [['Founded in Hölstein in 1904. Older Oris watches used the simpler pin-lever movements.', 'oris']] },
+  { id: 'movado', brand: 'Movado', country: 'Switzerland', facts: [['Founded in La Chaux-de-Fonds in 1881; bought by a US group in 1983. Known for the Museum dial with a single dot at 12.', 'movado']] },
+  { id: 'eterna', brand: 'Eterna', country: 'Switzerland', facts: [['Founded in Grenchen in 1856. The logo with five balls dates from 1948.', 'eterna']] },
+  { id: 'swatch', brand: 'Swatch', country: 'Switzerland', facts: [['The first twelve models were presented in Zurich on 1 March 1983.', 'swatch']], lines: [[/\bswatch\b/i, 'Swatch', 1983, 'swatch']] },
+  { id: 'certina', brand: 'Certina', country: 'Switzerland', facts: [['Founded in Grenchen in 1888. DS (Double Security, from 1959) means the movement is suspended inside a reinforced case.', 'certina']], lines: [[/\bds\b/i, 'DS', 1959, 'certina']] },
+  { id: 'doxa', brand: 'Doxa', country: 'Switzerland', facts: [['Founded in Le Locle in 1889. The SUB 300 diving watch came out in 1967.', 'doxa']], lines: [[/\bsub ?300/i, 'SUB 300', 1967, 'doxa']] },
+  { id: 'universal', brand: 'Universal Genève', aliases: ['Universal Geneve', 'Universal'], country: 'Switzerland', facts: [['Founded in 1894. The Polerouter was designed by Gérald Genta: from 1954 with the caliber 138SS, then with the microrotor caliber 215, until late 1969.', 'universal']], lines: [[/\bpol[ae]router\b/i, 'Polerouter', 1954, 'universal']] },
+];
+
+/* Movements. [maker, caliber, winding, jewels, beats per hour (Hz for quartz), reserve h, diameter mm, years or null, note, source]
+   source: 'eta' / 'vostok' (tables on Wikipedia) or a Caliber Corner page. null = the page does not say. */
+const WR_A = 'automatic', WR_M = 'hand-wound', WR_Q = 'quartz', WR_E = 'electronic';
+const WATCH_CALIBERS = [
+  ['Seiko', '7009', WR_A, 17, 21600, 43, 27.4, [1977, 1996], 'Cannot be hand-wound.', wrCC('seiko-caliber-7009')],
+  ['Seiko', '6309', WR_A, 17, 21600, 47, 27, [1980, 1989], 'Found in divers, Seiko 5 and dress watches.', wrCC('seiko-caliber-6309')],
+  ['Seiko', '6119', WR_A, 21, null, 40, 27, [1967, 1976], 'Cannot be hand-wound.', wrCC('seiko-caliber-6119')],
+  ['Seiko', '6106', WR_A, '17, 23 or 25', null, 45, 27, null, 'Cannot be hand-wound; the seconds hand stops for setting.', wrCC('seiko-caliber-6106c')],
+  ['Seiko', '6138', WR_A, 21, null, null, 27, null, 'Chronograph with two counters and day-date.', wrCC('seiko-caliber-6138a')],
+  ['Seiko', '6139', WR_A, 17, null, null, 27, [1969, 1978], 'Chronograph with one 30-minute counter at 6 o\'clock.', wrCC('seiko-caliber-6139b')],
+  ['Seiko', '4006', WR_A, '17, 21 or 27', 19800, null, 31.2, null, '', wrCC('seiko-caliber-4006a')],
+  ['Seiko', '5740', WR_M, 23, 36000, null, null, null, 'Fast-beat movement of the Lord Marvel.', wrCC('seiko-caliber-5740c')],
+  ['Seiko', '7002', WR_A, 17, 21600, 43, 27, null, 'Diver movement; cannot be hand-wound.', wrCC('seiko-caliber-7002a')],
+  ['Seiko', '7S26', WR_A, 21, null, 41, 27.4, [1996, null], 'Cannot be hand-wound and the seconds hand does not stop.', wrCC('seiko-caliber-7s26')],
+  ['Seiko', '7548', WR_Q, 5, 32768, null, 27, null, '', wrCC('seiko-caliber-7548')],
+  ['Seiko', '7A28', WR_Q, 15, 32768, null, 31.1, null, 'Quartz chronograph with three subdials.', wrCC('seiko-caliber-7a28')],
+  ['Omega', '265', WR_M, 15, 18000, 40, 30, null, 'Small seconds at 6 o\'clock.', wrCC('omega-caliber-265')],
+  ['Omega', '269', WR_M, 17, 18000, 42, null, null, '', wrCC('omega-caliber-269')],
+  ['Omega', '551', WR_A, 24, 19800, null, null, null, '', wrCC('omega-caliber-551')],
+  ['Omega', '552', WR_A, null, null, null, null, [1962, 1966], 'Years are those of the Seamaster 165.002 that Omega lists with it.', 'omega165'],
+  ['Omega', '562', WR_A, 24, null, 50, 27.9, [1958, 1969], 'With date. Used in Seamaster 166.009 and 166.010.', wrCC('omega-caliber-562')],
+  ['Omega', '565', WR_A, 24, null, 38, 27.9, [1966, null], 'With date.', wrCC('omega-caliber-565')],
+  ['Omega', '601', WR_M, null, null, null, null, null, 'Listed by Omega in the Genève 135.070 of 1969.', 'omega135'],
+  ['Omega', '1250', WR_E, 12, null, null, 29, null, 'Tuning-fork movement of the Electronic f300.', wrCC('omega-caliber-1250')],
+  ['Longines', '280', WR_M, 17, 19800, 42, 26.5, [1960, 1969], '', wrCC('longines-caliber-280')],
+  ['Longines', '30CH', WR_M, 17, null, null, 29.8, null, 'Chronograph with a 30-minute counter at 3 o\'clock.', wrCC('longines-caliber-30ch')],
+  ['Tissot', '27', WR_M, 15, 18000, 43, 26.5, [1936, 1961], 'Made until 1949, variants until about 1961.', wrCC('tissot-caliber-27')],
+  ['Tissot', '784-2', WR_A, 21, 18000, 45, 26, [1968, 1972], '', wrCC('tissot-caliber-784-2')],
+  ['Tissot', '2481', WR_A, 21, 21600, 38, 26, null, '', wrCC('tissot-caliber-2481')],
+  ['Zenith', '2552', WR_A, 23, 21600, 38, 25.6, [1970, 1979], '', wrCC('zenith-caliber-2552-pc')],
+  ['Zenith', '2572', WR_A, 17, null, 40, 25.6, null, '', wrCC('zenith-caliber-2572pc')],
+  ['Lip', 'R016', WR_M, 17, 21600, 34, null, null, '', wrCC('lip-caliber-r-016')],
+  ['Citizen', '6501', WR_A, 21, null, 42, 23.3, null, '', wrCC('citizen-caliber-6501')],
+  ['Citizen', '8200', WR_A, 21, 21600, 45, 26, null, 'Day and date at 3 o\'clock.', wrCC('citizen-caliber-8200')],
+  ['Vostok', '2209', WR_M, 17, 18000, null, 22, null, 'In the first Amphibia models.', 'vostok'],
+  ['Vostok', '2409', WR_M, 17, 19800, null, 24, null, 'No date.', 'vostok'],
+  ['Vostok', '2414', WR_M, 17, 19800, null, 24, null, 'With date; the hand-wound Komandirskie.', 'vostok'],
+  ['Vostok', '2416', WR_A, 31, 19800, null, 24, null, 'With date; Amphibia and Komandirskie.', 'vostok'],
+  ['Vostok', '2431', WR_A, 31, 19800, null, 24, null, '24-hour dial with date.', 'vostok'],
+  ['Poljot', '3133', WR_M, 23, 21600, 42, 31, [1970, null], 'Chronograph with date.', wrCC('poljot-caliber-p3133')],
+  ['Poljot', '2616', WR_A, 30, 18000, 37, 26, null, '', wrCC('poljot-caliber-2616-1h')],
+  ['Raketa', '2614', WR_M, 19, 18000, 40, 26, [1970, 1989], 'With date.', wrCC('raketa-caliber-2614')],
+  ['Slava', '2427', WR_A, '26 or 27', 18800, 40, 24, null, '', wrCC('slava-caliber-2427')],
+  ['Slava', '2356', WR_Q, 8, 32768, null, null, [1970, 2009], '', wrCC('slava-caliber-2356')],
+  ['ETA', '2671', WR_A, 25, 28800, 38, 17.2, null, 'Small automatic, mostly in women\'s watches.', 'eta'],
+  ['ETA', '7001', WR_M, 17, 21600, 42, 23.3, null, 'Very flat, small seconds.', 'eta'],
+  ['ETA', '2801-2', WR_M, 17, 28800, 42, 25.6, null, '', 'eta'],
+  ['ETA', '2824-2', WR_A, 25, 28800, 38, 25.6, null, 'Used by many brands.', 'eta'],
+  ['ETA', '2836-2', WR_A, 25, 28800, 38, 25.6, null, '', 'eta'],
+  ['ETA', '2892-A2', WR_A, 21, 28800, 42, 25.6, null, 'Flat automatic of the better grade.', 'eta'],
+  ['ETA', '6497-1', WR_M, 17, 18000, 46, 36.6, null, 'Unitas pocket-watch movement, also used in large wristwatches.', 'eta'],
+  ['ETA', '6498-1', WR_M, 17, 18000, 46, 36.6, null, 'Unitas pocket-watch movement, also used in large wristwatches.', 'eta'],
+  ['ETA', '2390', WR_M, 17, null, 47, 23.3, null, '', wrCC('eta-caliber-2390')],
+  ['ETA', '2789', WR_A, '17 or 25', 21600, 38, 25.6, null, 'Day and date.', wrCC('eta-caliber-2789')],
+  ['Valjoux', '7750', WR_A, 25, 28800, 48, 30, null, 'Chronograph used by many brands.', 'eta'],
+  ['Valjoux', '7734', WR_M, 17, 18000, null, 31, [null, 1974], 'Chronograph with date.', wrCC('valjoux-caliber-7734')],
+  ['Venus', '178', WR_M, 17, null, 45, 31, null, 'Chronograph.', wrCC('venus-caliber-178')],
+  ['Unitas', '6376', WR_M, 17, 21600, 47, 29, null, '', wrCC('unitas-caliber-6376')],
+  ['Peseux', '320', WR_M, 17, 18000, 47, 23, null, 'Small seconds.', wrCC('peseux-caliber-320')],
+  ['Peseux', '7040', WR_M, 17, 21600, 44, 23.3, [1967, 1982], '', wrCC('peseux-caliber-7040')],
+  ['FHF', '96', WR_M, 17, null, 46, 25.6, [1960, 1969], '', wrCC('fabrique-dhorlogerie-de-fontainemelon-caliber-fhf-96')],
+  ['AS', '1200', WR_M, 15, 18000, 45, 23.3, [1950, 1959], 'Small seconds; often sold under other names.', wrCC('a-schild-caliber-as-1200')],
+  ['AS', '1580', WR_A, '17, 21 or 23', 18000, 41, 25.6, [1950, 1959], '', wrCC('a-schild-caliber-as-1580')],
+  ['AS', '1700', WR_A, '17 to 30', 18000, 40, 25.6, null, '', wrCC('a-schild-caliber-as-1700')],
+  ['ESA', '9154', WR_E, 13, 28800, null, 28, [1970, null], 'Electronic "Dynotron" movement.', wrCC('esa-caliber-9154')],
+  ['Landeron', '4750', WR_E, 12, 18000, null, null, null, 'Electric movement, used by Enicar and Nivada among others.', wrCC('landeron-caliber-4750')],
+].map(([maker, caliber, type, jewels, vph, reserve_h, diameter_mm, years, note, src]) => ({ maker, caliber, type, jewels, vph, reserve_h, diameter_mm, years, note, src }));
+
+/** Omega references with a page in Omega's own vintage database. */
+const WATCH_REFS = [
+  { maker: 'Omega', ref: '165.002', name: 'Seamaster', caliber: '552', years: [1962, 1966], text: 'Steel, 34.3 mm, water resistant to 30 m.', src: 'omega165' },
+  { maker: 'Omega', ref: '166.002', name: 'Seamaster', caliber: '562 / 565', years: [1962, null], text: 'Steel, screw-down case back.', src: 'omega166' },
+  { maker: 'Omega', ref: '135.070', name: 'Genève', caliber: '601', years: [1969, null], text: 'Steel, hand-wound, water resistant to 30 m.', src: 'omega135' },
+];
+
+const wrNorm = (x) => String(x || '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const wrHas = (hay, needle) => ` ${hay} `.includes(` ${wrNorm(needle)} `);
+const wrCal = (x) => String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const WR_MAKER_WORDS = { AS: ['as', 'a schild', 'schild'], ETA: ['eta', 'unitas'], ESA: ['esa', 'dynotron'], FHF: ['fhf', 'fontainemelon'], Valjoux: ['valjoux', 'eta'] };
+const wrSource = (id) => WATCH_SOURCES[id] || { name: 'Caliber Corner', url: id, licence: 'cited, facts only' };
+const wrYears = (y) => (!y ? '' : y[0] && y[1] ? (y[0] === y[1] ? `${y[0]}` : `about ${y[0]} to ${y[1]}`) : y[0] ? `from about ${y[0]}` : `until about ${y[1]}`);
+
+/** {brand, model, name, ref, caliber, era} as read from the photo -> what is known, or null.
+ *  A movement counts only if its maker is this brand, or if the photo names the movement maker ("ETA 2824-2"). */
+function watchReference(p = {}) {
+  const brandTxt = wrNorm(p.brand), all = wrNorm([p.brand, p.model, p.name].join(' '));
+  const names = (b) => [b.brand, ...(b.aliases || [])];
+  const brand = WATCH_BRANDS.find((b) => names(b).some((n) => wrNorm(n) === brandTxt)) || WATCH_BRANDS.find((b) => names(b).some((n) => wrHas(brandTxt || all, n))) || null;
+  const calTxt = wrNorm(p.caliber);
+  // Seiko prints the caliber in the case back number: 7009-3130
+  const fromRef = brand?.id === 'seiko' ? String(p.ref || '').trim().match(/^(\d[\dA-Z]\d\d)[A-Z]?-\d{3}/i)?.[1] || '' : '';
+  const tokens = [...String(p.caliber || '').matchAll(/[A-Z]{0,2}\.?\d[A-Z\d.\-]*/gi)].map((m) => wrCal(m[0])).concat(wrCal(fromRef)).filter((t) => t.length >= 2);
+  const same = (t, c) => { const k = wrCal(c); return t === k || (t.startsWith(k) && /^[A-Z]{1,2}$/.test(t.slice(k.length))); };
+  const caliber = WATCH_CALIBERS.find((c) => tokens.some((t) => same(t, c.caliber) || same(t.replace(/^(AS|FE|R)(?=\d)/, ''), c.caliber))
+    && ((brand && c.maker === brand.brand) || (WR_MAKER_WORDS[c.maker] || [wrNorm(c.maker)]).some((w) => wrHas(calTxt, w) || (c.maker === 'AS' && /^AS\d/.test(wrCal(p.caliber)))))) || null;
+  const refKey = (r) => String(r || '').replace(/\D/g, '').replace(/^(\d{3})0(\d{3})$/, '$1$2');
+  const reference = brand ? WATCH_REFS.find((r) => r.maker === brand.brand && refKey(p.ref).length === 6 && refKey(p.ref) === refKey(r.ref)) || null : null;
+  if (!brand && !caliber) return null;
+  const line = (x) => ({ text: x[0], src: wrSource(x[1]) });
+  const fits = (x) => !x[2] || x[2].test(`${p.model || ''} ${p.name || ''}`);
+  // Does the era read from the photo fit what is known? Only clear conflicts are reported.
+  const ys = [...String(p.era || '').matchAll(/\b(1[89]\d\d|20\d\d)(s?)/g)].map((m) => [+m[1], m[2] ? +m[1] + 9 : +m[1]]);
+  const era = ys.length ? [Math.min(...ys.map((y) => y[0])), Math.max(...ys.map((y) => y[1]))] : null;
+  const conflicts = [];
+  if (era) {
+    for (const [re, label, since, src] of brand?.lines || []) if (re.test(`${p.brand || ''} ${p.model || ''} ${p.name || ''}`) && era[1] < since) conflicts.push({ text: `The era read is ${p.era}, but ${label} dates from ${since}.`, src: wrSource(src) });
+    const y = (reference || caliber)?.years;
+    if (y && ((y[0] && era[1] < y[0] - 3) || (y[1] && era[0] > y[1] + 3))) conflicts.push({ text: `The era read is ${p.era}, but ${reference ? `reference ${reference.ref}` : `caliber ${caliber.caliber}`} was made ${wrYears(y)}.`, src: wrSource((reference || caliber).src) });
+  }
+  return {
+    brand: brand ? { name: brand.brand, country: brand.country } : null,
+    caliber: caliber ? { ...caliber, src: wrSource(caliber.src) } : null,
+    reference: reference ? { ...reference, src: wrSource(reference.src) } : null,
+    conflicts,
+    flags: (brand?.flags || []).filter(fits).map(line), dating: (brand?.date || []).filter(fits).map(line), facts: (brand?.facts || []).filter(fits).map(line),
+    checked: WATCH_REF_CHECKED,
+  };
+}
+
 /* ---- src/assets/demo/images.js ---- */
 // GENERATED by tools/build.mjs from src/assets/demo/*.jpg. Do not edit by hand.
 const DEMO_IMG = {
@@ -2837,6 +3094,8 @@ async function prCall(path, init = {}) {
   if (r.ok) return r.json || {};
   const code = r.json?.error;
   if (r.status === 501 && code === 'not_configured') return { not_configured: true, message: r.json?.message };
+  // v2.6: the month's free catalogue calls are used up. Not an error: the photo reading stays, only the price is missing.
+  if (code === 'catalogue_quota') return { quota: true, message: r.json?.message };
   if (r.status === 429 || code === 'rate_limited') {
     const s = Number(r.headers?.get?.('retry-after')) || 60;
     throw new LoupeError('rate_limited', r.json?.message || `Free limit reached. Try again in ${s} s.`, s);
@@ -2949,6 +3208,7 @@ function createPreciseEngine(settings = {}) {
 
       // 2. candidates: real catalogue entries only, filtered by every clue (country, year, metal, outline, size).
       // Exactly one fits -> exact match, no picker. Still ambiguous -> the picker, whose main action is "Flip the coin".
+      let quotaMsg = '';
       let chosen = null, candidates = [], hidden = false, exact = false, why = '', candParams = null;
       for (let round = 0; round < 3 && (category === 'coin' || category === 'banknote') && (clues.search_query || clues.denomination); round++) {
         hidden = clues.denomination_visible === false;
@@ -2960,6 +3220,7 @@ function createPreciseEngine(settings = {}) {
         };
         const cr = await prCall('/candidates?' + prQs(candParams), { signal });
         check();
+        if (cr?.quota) quotaMsg = cr.message;
         candidates = cr?.candidates || [];
         exact = !!cr?.exact && candidates.length > 0;
         why = cr?.why || '';
@@ -2996,7 +3257,7 @@ function createPreciseEngine(settings = {}) {
         maker_or_issuer: chosen?.issuer || clues.issuer_or_maker || null,
         origin: chosen?.issuer || clues.country || null,
         year_or_period: year || (chosen?.min_year ? `${chosen.min_year}–${chosen.max_year ?? ''}` : clues.era || null),
-        reference: clues.reference || clues.model || null,
+        reference: clues.reference || (category === 'watch' ? null : clues.model) || null, // a model name is not a reference number
         confidence: chosen ? 'high' : (clues.confidence || 'low'),
         confidence_pct: chosen ? Math.max(exact ? 95 : 85, +clues.confidence_pct || 0) : (clues.confidence_pct ?? null),
         item_box: clues.item_box,
@@ -3022,9 +3283,10 @@ function createPreciseEngine(settings = {}) {
       const fromSet = /\b(bu|b\.u\.|proof|set|coffret|fdc|uncirculated|unc|mint set)\b/i.test(opts.notes || '');
       const priceOf = async (cand, yr) => {
         if (!cand) return null;
-        const p = await prCall('/prices?' + prQs({ type: cand.id, year: yr, currency, set: fromSet ? 1 : '' }), { signal });
+        const p = await prCall('/prices?' + prQs({ type: cand.id, year: yr, currency, set: fromSet ? 1 : '', mint: clues.mint_mark }), { signal });
         check();
-        if (!p) return null;
+        if (p?.quota) quotaMsg = p.message;
+        if (!p || p.quota) return null;
         return { pr: p, v: valueFromGrades(p.prices, grade, p.face, p.currency, { set_issue: !!p.issue?.set, from_set: fromSet }), cand, yr };
       };
       const findExact = async (yr) => {
@@ -3085,6 +3347,11 @@ function createPreciseEngine(settings = {}) {
         } else if (withheld) {
           summary = `The date reads ${yearInfo.options.join(' or ')}, and the value depends on it. Tap the year stamped on the coin to get the price.`;
         } else summary = 'Found in the catalogue, but Numista has no price for this issue yet.';
+        if (pr.melt?.value) {
+          const mv = prMoney(pr.melt.value, pr.melt.currency);
+          if (mid == null && !withheld) summary += ` Its ${pr.melt.metal} alone is worth ${mv} today.`;
+          else if (mid != null && pr.melt.value > mid) summary += ` Its ${pr.melt.metal} alone is worth ${mv} today, more than the catalogue price: don't sell it below that.`;
+        }
         if (yearCheck?.same && mid != null) summary += ` Same value for ${yearInfo.options.join(' and ')}, so the unsure year doesn't change the price.`;
       }
       if (mid == null && liveComps && liveComps.n >= 5) {
@@ -3099,20 +3366,24 @@ function createPreciseEngine(settings = {}) {
       const mk = market && market.status === 'ok' && market.mid != null ? market : null;
       let usedCur = pr?.currency || currency;
       if (mid == null && mk && (currency === 'EUR' || !liveComps)) {
-        const f = mk.basis === 'sold' || mk.basis === 'guide' ? 1 : PRECISE_ASK_DISCOUNT;
+        const f = mk.basis === 'sold' ? 1 : PRECISE_ASK_DISCOUNT;
         low = Math.round(mk.low * f); mid = Math.round(mk.mid * f); high = Math.round(mk.high * f);
         usedCur = mk.currency || 'EUR';
-        basis = mk.basis === 'sold' ? 'market_sold' : mk.basis === 'guide' ? 'market_guide' : 'market_asking';
-        const sites = [...new Set(mk.sources.slice(0, 6).map((x) => x.site).filter(Boolean))].slice(0, 3).join(', ');
+        basis = mk.basis === 'sold' ? 'market_sold' : 'market_asking';
+        const sites = [...new Set(mk.sources.filter((x) => x.used !== false).map((x) => x.site).filter(Boolean))].slice(0, 3).join(', ');
         summary = basis === 'market_sold'
-          ? `Based on ${mk.n} sold results found on the web${sites ? ` (${sites})` : ''}. Each price links to its page.`
-          : basis === 'market_guide' ? `Based on a web price guide${sites ? ` (${sites})` : ''}, not on sales.`
-          : `Based on ${mk.n} web prices${sites ? ` (${sites})` : ''}, mostly asking prices, lowered ${Math.round((1 - PRECISE_ASK_DISCOUNT) * 100)} % for what usually sells.`;
+          ? `Based on ${mk.n} dated sales of this watch found on the web${sites ? ` (${sites})` : ''}. Each price links to its page.`
+          : `Based on ${mk.n} listings of this watch${sites ? ` (${sites})` : ''}. These are asking prices, lowered ${Math.round((1 - PRECISE_ASK_DISCOUNT) * 100)} % for what usually sells.`;
       }
       if (mk) for (const x of mk.sources.slice(0, 8)) sources.push({ title: `${x.site}: ${prMoney(x.price, x.currency)} ${x.kind}${x.date ? ', ' + x.date : ''}`, url: x.url });
       if (liveComps) sources.push({ title: `eBay live listings (${liveComps.n})`, url: liveComps.source?.url });
       if (mid == null && !summary && market && market.status !== 'ok') {
-        summary = 'No live prices found for this model on the web. Use the Chrono24 and eBay sold searches below to check it yourself.';
+        summary = market.message || 'No live prices found for this model on the web. Use the Chrono24 and eBay sold searches below to check it yourself.';
+      }
+      if (mid == null && !summary && quotaMsg) {
+        summary = `${quotaMsg} What the photo shows is below.`;
+        const nq = [clues.denomination, clues.country, year].filter(Boolean).join(' ');
+        if (nq) sources.push({ title: `Search Numista yourself: ${nq}`, url: `https://en.numista.com/catalogue/index.php?r=${encodeURIComponent(nq)}` });
       }
       if (mid == null && !summary) {
         summary = category === 'watch' || category === 'other'
@@ -3162,14 +3433,17 @@ function createPreciseEngine(settings = {}) {
         country: { value: clues.country || null, status: 'read' },
         denomination: { value: chosen ? chosen.title : clues.denomination || null, status: chosen ? (exact ? 'matched' : 'picked') : 'read' },
       } : null; // 'catalogue' | 'face_value' | 'asking_listings' | 'market_sold' | 'market_asking' | 'market_guide' | 'none'
-      a.market = market && !market.not_configured && (market.status === 'ok' || market.status === 'none') ? market : null;
+      a.market = market && !market.not_configured && ['ok', 'few', 'none'].includes(market.status) ? market : null;
       a.face_value = face && face.applies ? { value: face.value, currency: face.currency, text: face.text } : null;
-      a.catalogue = pr ? { ...pr.type, issue: yUnsure ? null : pr.issue, checked_at: pr.checked_at, grade, exact, why } : null; // no issue year while the year is unsure
+      a.catalogue = pr ? { ...pr.type, issue: yUnsure ? null : pr.issue, checked_at: pr.checked_at, grade, exact, why, mint_status: pr.mint_status || null, mints: pr.mints || [] } : null; // no issue year while the year is unsure
+      a.melt = pr?.melt || null;
+      a.quota_out = !!quotaMsg;
       a.match_exact = !!(chosen && exact);
       a.grade_prices = pr ? { currency: pr.currency, prices: pr.prices, grade, price_grade: P?.v?.price_grade || null, set_issue: !!pr.issue?.set } : null;
       a.comps = liveComps;
       a.comps_status = comps?.not_configured ? 'not_configured' : (liveComps ? 'ok' : 'none');
-      a.clues = { country: clues.country || null, denomination: clues.denomination || null, year: clues.year || null, legend: clues.legend || null, metal: clues.metal || null, edge: clues.edge || null, model: idr?.model || null };
+      a.clues = { country: clues.country || null, denomination: clues.denomination || null, year: clues.year || null, legend: clues.legend || null, metal: clues.metal || null, edge: clues.edge || null, mint_mark: clues.mint_mark || null,
+        maker: clues.issuer_or_maker || null, watch_model: clues.model || null, reference: clues.reference || null, caliber: clues.caliber || null, era: clues.era || null, model: idr?.model || null };
       onStage('resale', stagePartial(a, 'resale'));
       return a;
     },
@@ -4407,6 +4681,7 @@ function confirmYear({ options = [], zoom = null, confidence = null, suspect = n
 
 
 
+
 const SHEET_SNAPS = { peek: 0.30, half: 0.60, full: 0.92 };
 
 function sheetList(a) {
@@ -4451,11 +4726,12 @@ function basisLineHtml(a) {
     const g = a.grade_prices?.price_grade || a.grade_prices?.grade || a.catalogue?.grade;
     text = `Numista price guide${g ? `, grade ${String(g).toUpperCase()}` : ''}`;
   } else if (pb === 'asking_listings') { tone = 'ok'; icon = 'circle-check'; text = `From ${a.comps?.n ?? 'live'} eBay asking prices, lowered 15 %`; }
+  else if (pb === 'none' && a.market?.status === 'few') { tone = 'mute'; icon = 'circle-help'; text = 'Too few matching prices for a range'; }
   else if (pb === 'none') { tone = 'mute'; icon = 'circle-help'; text = 'No price found yet'; }
   else if (pb === 'sold_listings') { tone = 'ok'; icon = 'circle-check'; text = `From ${a.sources?.length || 'live'} web source${a.sources?.length === 1 ? '' : 's'}`; }
   else if (pb === 'model_estimate') text = 'Model estimate, no live prices';
-  else if (pb === 'market_sold') { tone = 'ok'; icon = 'circle-check'; text = `From ${a.market?.n ?? ''} sold results on the web`; }
-  else if (pb === 'market_asking') { tone = 'ok'; icon = 'circle-check'; text = `From ${a.market?.n ?? ''} web prices (asking), lowered 15 %`; }
+  else if (pb === 'market_sold') { tone = 'ok'; icon = 'circle-check'; text = `From ${a.market?.n ?? ''} dated sales of this watch`; }
+  else if (pb === 'market_asking') { tone = 'ok'; icon = 'circle-check'; text = `From ${a.market?.n ?? ''} listings (asking), lowered 15 %`; }
   else if (pb === 'market_guide') { tone = 'ok'; icon = 'circle-check'; text = 'From a web price guide, not sales'; }
   if (!text) return '';
   return `<p class="basisline ${tone}">${uiIcon(icon, 'b')}<span>${esc(text)}</span></p>`;
@@ -4519,14 +4795,30 @@ function sheetExt(url, label, cls = '') {
   return `<a href="${esc(url)}" target="_blank" rel="noopener"${cls ? ` class="${cls}"` : ''}>${esc(label)}${uiIcon('external')}</a>`;
 }
 
+function sheetSourceRow(s, full = false) {
+  const sim = s.match === 'similar' ? ' · same caliber, other reference' : '';
+  const house = String(s.title || '').match(/^Sold at (.+)/)?.[1]; // auction lots: the day and the house, then the site that lists them
+  const where = house ? `${s.date ? s.date + ' · ' : ''}${house} (${s.site})` : `${s.site || s.title}${s.date ? ` · ${s.date}` : ''}`;
+  return `<li><a href="${esc(s.url)}" target="_blank" rel="noopener"><b class="num">${esc(uiMoney(s.price, s.currency))}</b><span class="ps-kind ${esc(s.kind)}">${esc(SHEET_KIND_WORD[s.kind] || s.kind)}</span><span class="ps-site">${esc(where)}${full ? `<small>${esc((s.title || '') + sim + (s.used === false ? ' · not in the range' : ''))}</small>` : esc(sim)}</span>${uiIcon('external')}</a></li>`;
+}
+
+const SHEET_LEFT_OUT = { other_model: 'other watches', other_caliber: 'other calibers', other_era: 'other periods', other_item: 'clocks', part: 'parts', duplicate: 'duplicates', outlier: 'far-off prices', open_bid: 'open bids', estimate: 'estimates', old_sale: 'old sales', forum: 'forum posts', copy: 'copies', guide: 'price guides', summary: 'overview pages', currency: 'other currencies' };
+/** v2.6 "29 used, 24 left out (other watches, parts)". Shipping costs, discounts and the like are not listings: not counted. */
+function marketCountText(m) {
+  if (!m?.rejected_reasons) return '';
+  const left = Object.entries(m.rejected_reasons).filter(([k]) => SHEET_LEFT_OUT[k]).sort((a, b) => b[1] - a[1]);
+  const n = left.reduce((x, [, c]) => x + c, 0);
+  return `${m.n ? `${m.n} used` : 'None used'}${n ? `, ${n} left out (${left.slice(0, 3).map(([k]) => SHEET_LEFT_OUT[k]).join(', ')})` : ''}`;
+}
+
 /** One short line naming the price basis, used in "How we got" (deal math) and the share text. */
 function priceSourceLabel(a) {
   const pb = a?.price_basis, m = a?.market;
   if (pb === 'catalogue') return `Numista catalogue guide, grade ${String(a.grade_prices?.price_grade || a.grade_prices?.grade || a.catalogue?.grade || '').toUpperCase() || '—'}`;
   if (pb === 'face_value') return 'Face value (legal tender)';
   if (pb === 'asking_listings') return `${a.comps?.n ?? ''} eBay asking prices, lowered 15 %`;
-  if (pb === 'market_sold') return `${m?.n} sold results found on the web (median)`;
-  if (pb === 'market_asking') return `${m?.n} web prices incl. asking, lowered 15 %`;
+  if (pb === 'market_sold') return `${m?.n} dated sales found on the web (median)`;
+  if (pb === 'market_asking') return `${m?.n} asking prices found on the web, lowered 15 %`;
   if (pb === 'market_guide') return 'Web price guide (not sales)';
   if (pb === 'sold_listings') return 'Live web sources';
   return 'Model estimate';
@@ -4546,19 +4838,74 @@ function priceSourceHtml(a) {
   if (pb === 'asking_listings' && a.comps?.source?.url) {
     return `<div class="psrc"><p><span class="ps-k">Source</span>${sheetExt(a.comps.source.url, `eBay · ${a.comps.n} live listings`)}</p><p class="ps-meta">Asking prices, not sold · ${when}</p></div>`;
   }
-  if (m && m.status === 'ok' && m.sources?.length) {
-    const top = m.sources.slice(0, 3);
-    return `<div class="psrc" data-src="market"><p><span class="ps-k">Source</span><span>${esc(m.basis_label || 'web prices')}</span></p>
-      <ul class="ps-list">${top.map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener"><b class="num">${esc(uiMoney(s.price, s.currency))}</b><span class="ps-kind ${esc(s.kind)}">${esc(SHEET_KIND_WORD[s.kind] || s.kind)}</span><span class="ps-site">${esc(s.site || s.title)}${s.date ? ` · ${esc(s.date)}` : ''}</span>${uiIcon('external')}</a></li>`).join('')}</ul>
-      <p class="ps-meta">${m.sources.length > 3 ? `<button type="button" class="ps-all" data-act="allsources">See all ${m.sources.length} sources</button> · ` : ''}${m.fx_note ? `${esc(m.fx_note)} · ` : ''}${when}</p></div>`;
+  if (m && (m.status === 'ok' || m.status === 'few') && m.sources?.length) {
+    const few = m.status === 'few';
+    const links = few ? (m.search_links || []).slice(0, 3) : [];
+    return `<div class="psrc" data-src="${few ? 'market-few' : 'market'}"><p><span class="ps-k">Source</span><span>${esc(few ? `${m.found ?? m.sources.length} matching price${(m.found ?? m.sources.length) === 1 ? '' : 's'}, no range` : m.basis_label || 'web prices')}</span></p>
+      ${few && m.message ? `<p class="ps-meta">${esc(m.message)}</p>` : ''}
+      <ul class="ps-list">${m.sources.slice(0, 3).map((s) => sheetSourceRow(s)).join('')}</ul>
+      ${links.length ? `<p class="ps-search">Check it yourself: ${links.map((l) => sheetExt(l.url, l.site === 'eBay' ? 'eBay sold' : l.site)).join(' ')}</p>` : ''}
+      <p class="ps-meta">${m.sources.length > 3 ? `<button type="button" class="ps-all" data-act="allsources">See all ${m.sources.length} sources</button> · ` : ''}${marketCountText(m) ? `${esc(marketCountText(m))} · ` : ''}${m.fx_note ? `${esc(m.fx_note)} · ` : ''}${when}</p></div>`;
   }
   if (m && m.status !== 'ok') {
     const links = (m.search_links || []).slice(0, 3);
     return `<div class="psrc none" data-src="market-none"><p><span class="ps-k">Source</span><span>No live prices found</span></p>
+      ${m.reason && m.reason !== 'none' && m.message ? `<p class="ps-meta">${esc(m.message)}</p>` : ''}
       ${links.length ? `<p class="ps-search">Check it yourself: ${links.map((l) => sheetExt(l.url, l.site === 'eBay' ? 'eBay sold' : l.site)).join(' ')}</p>` : ''}
       <p class="ps-meta">${when}</p></div>`;
   }
   return '';
+}
+
+const sheetNum = (n) => Number(n).toLocaleString('en', { maximumFractionDigits: 2 });
+
+/** v2.6 what the metal is worth: a floor, not a price. Weight and fineness from Numista, spot price with its day. */
+function meltHtml(a) {
+  const x = a?.melt;
+  if (!x?.value) return '';
+  const over = a.value_mid != null && a.currency === x.currency && x.value > a.value_mid;
+  return `<div class="face-value melt">
+    <p class="fv-n">${esc(x.metal[0].toUpperCase() + x.metal.slice(1))} value: ${esc(x.value < 100 ? new Intl.NumberFormat(undefined, { style: 'currency', currency: x.currency }).format(x.value) : uiMoney(x.value, x.currency))}</p>
+    <p class="fv-s">${over ? 'Higher than the catalogue price today, so treat it as the floor.' : 'What the metal alone is worth today: a floor, not a sale price.'}</p>
+    <p class="fv-s">${esc(`${sheetNum(x.weight)} g × ${sheetNum(x.fineness * 1000)}/1000 = ${sheetNum(x.fine_grams)} g fine, at $${sheetNum(x.spot.usd_oz)} per ounce`)} · ${sheetExt(x.source.url, x.source.name)} ${esc(sheetDay(x.spot.at))}, ${esc(x.fx.source)}</p>
+  </div>`;
+}
+
+/** v2.6 catalogue facts that help to check the piece in the hand: weight, size, metal, when it left circulation. */
+function coinFactsHtml(cat) {
+  const mints = cat.mint_status === 'unread' && cat.mints?.length > 1;
+  const row = (k, v) => (v ? `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>` : '');
+  const rows = [
+    row('Weight', cat.weight ? `${sheetNum(cat.weight)} g` : ''),
+    row('Diameter', cat.size ? `${sheetNum(cat.size)} mm${cat.thickness ? `, ${sheetNum(cat.thickness)} mm thick` : ''}` : ''),
+    row('Metal', cat.composition),
+    mints ? row('Mint', `${cat.mints.join(', ')}: look for the small letter. Price shown for ${cat.issue?.mint_letter || 'the most common one'}`) : row('Mint', cat.issue?.mint_letter),
+    row('Mintage', cat.issue?.mintage && !mints ? Number(cat.issue.mintage).toLocaleString('en') : ''),
+    row('Legal tender', cat.demonetized ? `No${cat.demonetized_on ? `, ended ${cat.demonetized_on}` : ''}` : ''),
+    row('Made', cat.min_year ? (cat.max_year && cat.max_year !== cat.min_year ? `${cat.min_year} to ${cat.max_year}` : String(cat.min_year)) : ''),
+    row('Series', cat.series), row('Engraver', cat.engravers?.join(', ')), row('Catalogue no.', cat.references?.join(', ')),
+  ].join('');
+  return rows ? `<dl class="facts coin-facts">${rows}</dl>` : '';
+}
+
+/** v2.6 sourced facts about the maker, the movement and the reference. Works for every engine and for saved pieces. */
+function watchRefHtml(a) {
+  if (!a || a.category !== 'watch') return '';
+  const c = a.clues || {};
+  const w = watchReference({ brand: c.maker || a.maker_or_issuer, model: c.watch_model, name: a.name, ref: c.reference || a.reference, caliber: c.caliber, era: c.era || a.year_or_period });
+  if (!w) return '';
+  const src = (s) => `<a class="wr-src" href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.name)}${uiIcon('external')}</a>`;
+  const list = (title, xs) => (xs.length ? `<h4>${title}</h4><ul class="wr-list">${xs.map((x) => `<li>${esc(x.text)} ${src(x.src)}</li>`).join('')}</ul>` : '');
+  const row = (k, v) => (v ? `<dt>${k}</dt><dd>${esc(v)}</dd>` : '');
+  const k = w.caliber, f = w.reference;
+  const beat = k?.vph ? (k.type === 'quartz' ? `${k.vph.toLocaleString('en')} Hz` : `${k.vph.toLocaleString('en')} beats per hour`) : '';
+  return `<section class="sec watchref" aria-labelledby="sh-wr"><h3 id="sh-wr">What is known about this watch</h3>
+    ${w.conflicts.length ? `<ul class="wr-list wr-warn">${w.conflicts.map((x) => `<li>${uiIcon('triangle-alert', 'b')}<span>${esc(x.text)} ${src(x.src)}</span></li>`).join('')}</ul>` : ''}
+    ${f ? `<h4>Reference ${esc(f.ref)}</h4><p>${esc(`${f.name}, caliber ${f.caliber}, ${f.years[1] ? `${f.years[0]} to ${f.years[1]}` : f.years[0]}. ${f.text}`)} ${src(f.src)}</p>` : ''}
+    ${k ? `<h4>Movement: ${esc(k.maker)} ${esc(k.caliber)}</h4><dl class="facts">${row('Winding', k.type)}${row('Jewels', k.jewels)}${row('Speed', beat)}${row('Runs for', k.reserve_h ? `about ${k.reserve_h} hours` : '')}${row('Diameter', k.diameter_mm ? `${k.diameter_mm} mm` : '')}${row('Made', wrYears(k.years))}</dl>
+      <p>${esc(k.note)} ${src(k.src)}</p>` : ''}
+    ${list('Look out for', w.flags)}${list('How to date it', w.dating)}${list(w.brand ? `About ${esc(w.brand.name)} (${esc(w.brand.country)})` : 'About', w.facts)}
+    <p class="ps-meta">Pages read ${esc(w.checked)}. Compare with the watch in your hand.</p></section>`;
 }
 
 /** Precise engine block: face value, Numista prices by grade, eBay listings or the "coming soon" note. Empty for other engines. */
@@ -4569,14 +4916,15 @@ function preciseHtml(a) {
   const rf = readFieldsHtml(a);
   if (rf) out.push(rf);
   if (cat) {
-    const issue = cat.issue;
-    const meta = [cat.issuer, issue?.year, issue?.mintage ? `mintage ${Number(issue.mintage).toLocaleString('en')}` : '', cat.composition].filter(Boolean);
+    const issue = cat.issue, mintUnread = cat.mint_status === 'unread';
+    const meta = [cat.issuer, issue?.year, issue?.mint_letter && !mintUnread ? `mint ${issue.mint_letter}` : '', issue?.mintage && !mintUnread ? `mintage ${Number(issue.mintage).toLocaleString('en')}` : '', cat.composition].filter(Boolean);
     out.push(`<div class="cat-id">
       ${cat.obverse_thumbnail ? `<img src="${esc(cat.obverse_thumbnail)}" alt="Catalogue picture, obverse" width="64" height="64" loading="lazy" referrerpolicy="no-referrer">` : ''}
       ${cat.reverse_thumbnail ? `<img src="${esc(cat.reverse_thumbnail)}" alt="Catalogue picture, reverse" width="64" height="64" loading="lazy" referrerpolicy="no-referrer">` : ''}
       <p>${cat.exact ? `<span class="cat-exact">${uiIcon('check', 'b')}Exact match${issue?.year ? `, ${esc(issue.year)} issue` : ''}</span>` : ''}<b>${esc(cat.title)}</b>${meta.map((m) => `<small>${esc(m)}</small>`).join('')}${cat.exact && cat.why ? `<small>Told apart by: ${esc(cat.why)}</small>` : ''}</p>
     </div>`);
   }
+  if (a.melt?.value) out.push(meltHtml(a));
   if (a.face_value && a.face_value.value != null) {
     const fv = uiMoney(a.face_value.value, a.face_value.currency || a.currency);
     out.push(`<div class="face-value${a.price_basis === 'face_value' ? ' rules' : ''}">
@@ -4593,6 +4941,7 @@ function preciseHtml(a) {
         return `<tr${on ? ' class="on" aria-current="true"' : ''}><th scope="row"><abbr title="${esc(SHEET_GRADE_NAME[p.grade] || p.grade)}">${esc(p.grade.toUpperCase())}</abbr><span class="gname">${esc(SHEET_GRADE_NAME[p.grade] || '')}</span>${on ? '<span class="yours">Your piece</span>' : ''}</th><td>${esc(uiMoney(p.price, gp.currency))}</td></tr>`;
       }).join('')}</tbody></table>`);
   } else if (cat) out.push('<p class="muted">Numista has no prices for this issue yet.</p>');
+  if (cat) out.push(coinFactsHtml(cat));
   if (comps) {
     out.push(`<div class="comps-box"><h4>Live listings <span>asking prices, not sold</span></h4>
       <p class="comps-sum num">${esc(comps.n)} listings${comps.median != null ? ` · median ${esc(uiMoney(comps.median, comps.currency))} · ${esc(uiMoney(comps.low, comps.currency))}–${esc(uiMoney(comps.high, comps.currency))}` : ''}</p>
@@ -4609,7 +4958,7 @@ function preciseHtml(a) {
 function sourcesListHtml(a) {
   const m = a?.market;
   if (m) {
-    const rows = (m.sources || []).map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener"><b class="num">${esc(uiMoney(s.price, s.currency))}</b><span class="ps-kind ${esc(s.kind)}">${esc(SHEET_KIND_WORD[s.kind] || s.kind)}</span><span class="ps-site">${esc(s.site)}${s.date ? ` · ${esc(s.date)}` : ''}<small>${esc(s.title)}</small></span>${uiIcon('external')}</a></li>`).join('');
+    const rows = (m.sources || []).map((s) => sheetSourceRow(s, true)).join('');
     const extra = (a.sources || []).filter((s) => !(m.sources || []).some((x) => x.url === s.url));
     return `${rows ? `<ul class="ps-list full">${rows}</ul>` : '<p class="muted">No live prices found for this model.</p>'}
       ${extra.length ? `<ul class="src">${extra.map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title || s.url)}</a></li>`).join('')}</ul>` : ''}
@@ -4737,6 +5086,7 @@ function createSheet(rootEl) {
       ${notice}
     </section>
     ${preciseHtml(a)}
+    ${watchRefHtml(a)}
     ${checks.length ? `<section class="sec" aria-labelledby="sh-orig"><h3 id="sh-orig">Originality${a.original_pct != null ? ` · ${a.original_pct} %` : ''}</h3>
       <ol class="checks">${checks.map((k, i) => {
         const m = CHECK_META[k.status] || CHECK_META.unknown;
@@ -4905,7 +5255,7 @@ function sheetCurSymbol(cur) {
 
 
 /** Shown in Settings so a cached old build can be spotted (audit P0-4). Keep in step with index.html meta. */
-const LOUPE_VERSION = '2.5.0';
+const LOUPE_VERSION = '2.6.0';
 
 const SET_CURRENCIES = ['USD', 'EUR', 'GBP', 'CHF', 'CAD', 'AUD', 'JPY', 'AED', 'MAD'];
 const SET_MARKETS = [['Global', 'Global'], ['Europe', 'Europe'], ['US', 'United States'], ['UK', 'United Kingdom'], ['Middle East', 'Middle East'], ['Asia', 'Asia']];

@@ -27,16 +27,26 @@ Loupe started at the flea market. Its author goes there often, and the stalls ar
 - Modes: watch, banknote, coin, not sure; currency, market and notes
 - Collection (saved locally), light and dark themes, demo mode
 - Every price says where it comes from: "Source: … ↗" right under the price tag, with the date it was checked (Numista type page for coins and notes; for watches the top 3 web prices, each marked sold or asking, plus "See all N sources")
+- Watches: what is known about the maker, the movement and the reference, how to date the piece and what to look out for, each line with its source page
+- Silver and gold coins: what the metal alone is worth today, with the sum, the source and the day; weight, size, mintage and end of legal tender to check the coin in the hand
 
-## Where watch prices come from (v2.4)
+## Where watch prices come from (v2.6)
 
-Watches have no free catalogue. The Worker's `GET /market` (brand, model, reference, caliber, era, condition) looks for real prices and returns `low / mid / high` in EUR, the `basis` (sold, asking, mixed or guide) and a `sources` list of `{title, url, price, currency, date, kind}`. URLs only ever come from a real search, never from the model:
+Watches have no free catalogue. The Worker's `GET /market` searches the web with the brand, model, reference, caliber and era, and returns prices with the page each one was found on. URLs only ever come from a real search, never from a model.
 
-1. **Gemini + Google Search grounding** (URLs from `groundingMetadata`). Free quota checked 2026-12-22: the free tier has **no** grounding for Gemini 3.x (the pricing page lists free grounding, 500 requests/day, only for gemini-2.5-flash-lite, which is closed to new users); with billing on, Gemini 3 gets 5,000 grounded prompts/month free. The owner's key answers 429, so the Worker switches grounding off for 6 h after a 429 and tries again later on its own.
-2. **Tavily search API** (free plan, 1,000 searches/month) if the `TAVILY_API_KEY` secret is set: Gemini (no tools) reads prices out of the result excerpts; a price that is not in its result's text is dropped.
-3. Otherwise an honest **"No live prices found"** with ready-made Chrono24, eBay sold and Catawiki searches to check by hand.
+- **Only this watch counts.** The text of each price must name the reference, else the caliber, else the brand and model. Other models, other periods, parts, clocks, shipping costs, discounts, estimates and open bids are left out, and the app says how many.
+- **Enough prices, or no range.** A range needs 3 dated sales from the last 5 years or 5 asking prices. With fewer, the listings are shown one by one, with no range and no verdict.
+- **Dates are sale dates.** A sale without a date is shown but not counted.
+- **Asking prices are lowered 15 %** for what usually sells; sales are used as they are.
+- **A maker alone is not enough.** The app then asks for a photo of the case back or movement.
 
-Sold prices are used as they are; asking prices are lowered 15 %. The deal maths (pay up to, open with) uses that range and "How we got" names the basis. Results are cached 24 h (6 h when nothing was found). Coins and notes keep Numista as their source; `/market` is not called for them (it would spend AI quota on every scan).
+The search uses Tavily's free plan (secret `TAVILY_API_KEY`), or Gemini with Google Search if the key has quota for it. Marketplace pages are never fetched. Results are kept for 24 h (6 h when nothing was found). If nothing fits, the app offers ready-made Chrono24, eBay sold and Catawiki searches.
+
+## Where the facts come from (v2.6)
+
+- **Coins:** the Numista catalogue. The metal value is weight × fineness × spot price ([gold-api.com](https://gold-api.com/), converted at the ECB rate). It is a floor, not a sale price.
+- **Watches:** `src/lib/watchref.js` holds 31 makers, 62 movements and 3 references. Each fact names the page it was read on (Wikipedia, CC BY-SA; Caliber Corner; Omega; Longines and others). Facts are in the project's own words, with no copied text or pictures. Movement years are partly gathered by collectors, so they are marked "about".
+- **Free allowances:** the Worker counts its Numista calls and web searches per month and stops just before the limit. Pieces looked up recently still work, and the app says when the month starts again. `GET /health` shows the count.
 
 ## Engines
 
@@ -60,7 +70,7 @@ Fees (checked 2026-12-21, marginal tiers): eBay watches 15% to $1,000, 6.5% to $
 
 ```
 node tools/build.mjs      # builds docs/index.html and dist/artifact/index.html
-node tools/check.mjs      # 27 self-checks
+node tools/check.mjs      # self-checks (more than 200)
 python3 -m http.server -d docs 8080   # then open http://localhost:8080/?demo=1
 ```
 The camera needs HTTPS or localhost.

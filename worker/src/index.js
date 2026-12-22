@@ -1,15 +1,16 @@
 // Loupe precise-data Worker (Builder P). Holds the server-side keys; the browser never sees them.
 // v2.5: /identify modes identify / read / date (focused year re-read on full-res crops), temperature 0, KV cache by image hash;
 //       /prices in the coin's own currency + ECB fx, BU/Proof set issues flagged.
+// v2.6: /market reads prices with fixed rules (no model), monthly counters for Numista and Tavily, metal value and mint letter in /prices.
 // Endpoints: GET /health, POST /identify, GET /candidates, GET /prices, GET /comps, GET /market (v2.4, watch prices with sources).
 // Secrets (wrangler secret put): NUMISTA_API_KEY, GEMINI_API_KEY, EBAY_CLIENT_ID, EBAY_CLIENT_SECRET (eBay optional), TAVILY_API_KEY (optional, /market).
 // Bindings (wrangler.toml, all optional so a missing one degrades instead of failing): CACHE (KV), LIMIT_API, LIMIT_AI (rate limit).
 import { NUMISTA_ISSUERS } from './issuers.js';
 import {
-  MARKET_TTL, MARKET_TTL_NONE, MARKET_FX_FALLBACK, marketQuery, marketSearchLinks, MARKET_EXTRACT_SCHEMA,
-  marketExtractPrompt, itemsFromExtraction, marketGroundedPrompt, parseGroundedText, summarizeMarket, marketBasisLabel,
+  MARKET_TTL, MARKET_TTL_NONE, MARKET_FX_FALLBACK, marketQuery, marketSearchQuery, marketSearchLinks, marketIdentity, matchListing,
+  mergeResults, marketListings, marketGroundedPrompt, parseGroundedText, summarizeMarket, marketBasisLabel,
 } from './market.js';
-import { faceValueInfo, isSetIssue, yearOnlyInSets, matchWord, compStats, gradeFromText, NUMISTA_GRADES, euroValuesFromPhysical, euroValueQuery, rankCandidates } from '../../src/lib/numis.js';
+import { metalContent, metalValue, pickIssue, faceValueInfo, isSetIssue, yearOnlyInSets, matchWord, compStats, gradeFromText, NUMISTA_GRADES, euroValuesFromPhysical, euroValueQuery, rankCandidates } from '../../src/lib/numis.js';
 
 const NUMISTA = 'https://api.numista.com/v3';
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta';
@@ -52,7 +53,8 @@ async function cached(env, ctx, key, ttl, fn) {
   if (env.CACHE) {
     try { const hit = await env.CACHE.get(key, 'json'); if (hit != null) return { ...hit, cached: true }; } catch {}
   }
-  const v = await fn();
+  let v = await fn();
+  if (v != null) v = { ...v, _at: new Date().toISOString() }; // when it was really fetched, also after a cache hit
   if (env.CACHE && v != null) {
     const put = env.CACHE.put(key, JSON.stringify(v), { expirationTtl: ttl }).catch(() => {});
     if (ctx?.waitUntil) ctx.waitUntil(put); else await put;
@@ -80,9 +82,47 @@ async function rateLimit(env, req, ai) {
   if (!ok) throw new HttpError(429, 'rate_limited', 'Too many requests. Try again in a minute.', 60);
 }
 
+// ---------------------------------------------------------------- monthly allowances (v2.6)
+// The free plans count per month and this Worker is public, so it stops a little before the limit and says so.
+// KV has no atomic add: the count is approximate, hence the margin. Cached answers never count and keep working.
+const QUOTA = {
+  numista: { limit: 2000, stop: 1900, code: 'catalogue_quota', what: 'The free monthly Numista allowance is used up' },
+  tavily: { limit: 1000, stop: 950, perDay: 60, code: 'search_quota', what: 'The free monthly web search allowance is used up' },
+};
+const quotaKey = (name) => `quota:${name}:${new Date().toISOString().slice(0, 7)}`;
+const today = () => new Date().toISOString().slice(0, 10);
+/** First day of next month (UTC), when the free plans start again. */
+const quotaReset = () => { const d = new Date(); return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1)).toISOString().slice(0, 10); };
+
+async function quotaRead(env, name) {
+  if (!env.CACHE) return { n: 0 };
+  try { return (await env.CACHE.get(quotaKey(name), 'json')) || { n: 0 }; } catch { return { n: 0 }; }
+}
+/** null when calls are allowed, else {scope:'month'|'day', resets}. Read once per request. */
+async function quotaBlocked(env, name) {
+  env.QSTATE ??= {};
+  const s = (env.QSTATE[name] ??= await quotaRead(env, name)), q = QUOTA[name];
+  if (s.off || s.n + (env.USED?.[name] || 0) >= q.stop) return { scope: 'month', resets: quotaReset() };
+  if (q.perDay && s.day === today() && s.dn + (env.USED?.[name] || 0) >= q.perDay) return { scope: 'day', resets: new Date(Date.now() + DAY * 1000).toISOString().slice(0, 10) };
+  return null;
+}
+/** Write what this request used, once, after the answer is ready. */
+async function quotaFlush(env) {
+  if (!env.CACHE) return;
+  for (const [name, n] of Object.entries(env.USED || {})) {
+    if (!n && !env.QOFF?.[name]) continue;
+    const s = await quotaRead(env, name), d = today();
+    const v = { n: s.n + n, day: d, dn: (s.day === d ? s.dn || 0 : 0) + n, ...(s.off || env.QOFF?.[name] ? { off: true } : {}) };
+    try { await env.CACHE.put(quotaKey(name), JSON.stringify(v), { expirationTtl: 62 * DAY }); } catch {}
+  }
+}
+
 // ---------------------------------------------------------------- Numista
 async function numista(env, path, params = {}) {
   if (!env.NUMISTA_API_KEY) throw new HttpError(501, 'not_configured', 'Numista key missing on the server.');
+  const blocked = await quotaBlocked(env, 'numista');
+  if (blocked) throw new HttpError(429, QUOTA.numista.code, `${QUOTA.numista.what}. It starts again on ${blocked.resets}. Pieces looked up recently still work.`, 3600);
+  if (env.USED) env.USED.numista++;
   const u = new URL(NUMISTA + path);
   for (const [k, v] of Object.entries({ lang: 'en', ...params })) if (v != null && v !== '') u.searchParams.set(k, String(v));
   let r;
@@ -193,11 +233,12 @@ async function handlePrices(req, env, ctx, url) {
   if (!typeId) throw new HttpError(400, 'bad_request', 'type is required.');
   let issueId = (url.searchParams.get('issue') || '').replace(/\D/g, '');
   const year = (url.searchParams.get('year') || '').match(/\d{4}/)?.[0] || '';
+  const mint = (url.searchParams.get('mint') || '').trim().slice(0, 4);
   const currency = (url.searchParams.get('currency') || 'EUR').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 3) || 'EUR';
 
-  const type = await cached(env, ctx, `type:v1:${typeId}`, DAY, () => numista(env, `/types/${typeId}`));
+  const type = await cached(env, ctx, `type:v2:${typeId}`, 7 * DAY, () => numista(env, `/types/${typeId}`));
   if (!type) throw new HttpError(404, 'not_found', 'No such catalogue entry.');
-  const issuesRaw = await cached(env, ctx, `issues:v1:${typeId}`, DAY, async () => {
+  const issuesRaw = await cached(env, ctx, `issues:v2:${typeId}`, 7 * DAY, async () => {
     const r = await numista(env, `/types/${typeId}/issues`);
     return r ? { list: r } : { list: [] };
   });
@@ -208,22 +249,21 @@ async function handlePrices(req, env, ctx, url) {
   // from a set, or no circulation issue exists that year) a set issue, flagged so the client never prices a worn coin
   // with a BU-set price (v2.5: France 20c 2003 exists only in BU/Proof sets).
   let issue = issueId ? issues.find((i) => String(i.id) === issueId) : null;
-  if (!issue && year) {
-    issue = fromSet ? (issues.find((i) => String(i.year) === year && i.set) || issues.find((i) => String(i.year) === year))
-      : (issues.find((i) => String(i.year) === year && !i.set) || issues.find((i) => String(i.year) === year));
-  }
+  let mintStatus = 'none', mints = [];
+  if (!issue && year) ({ issue, mint_status: mintStatus, mints } = pickIssue(issues, year, mint, fromSet));
   if (!issue) issue = issues.find((i) => !i.set) || issues[0] || null;
   const yearSetsOnly = !!year && yearOnlyInSets(issues, year);
   // v2.5: price in the coin's OWN currency (EUR for a euro coin) so the face-value rule always applies; the requested
   // currency only gets an explicit conversion with its ECB rate. Never a EUR amount with a $ sign.
   const face = faceValueInfo(type);
   const priceCur = face.applies && face.currency ? face.currency : currency;
-  let prices = [];
+  let prices = [], pricesAt = null;
   if (issue) {
-    const p = await cached(env, ctx, `price:v1:${typeId}:${issue.id}:${priceCur}`, DAY, async () => {
+    const p = await cached(env, ctx, `price:v2:${typeId}:${issue.id}:${priceCur}`, 2 * DAY, async () => {
       const r = await numista(env, `/types/${typeId}/issues/${issue.id}/prices`, { currency: priceCur });
       return r || { prices: [] };
     });
+    pricesAt = p._at || null;
     prices = (p.prices || []).filter((x) => NUMISTA_GRADES.includes(x.grade) && Number.isFinite(+x.price)).map((x) => ({ grade: x.grade, price: +x.price }));
   }
   let fx = null;
@@ -239,7 +279,16 @@ async function handlePrices(req, env, ctx, url) {
       composition: type.composition?.text || null,
       weight: type.weight ?? null,
       size: type.size ?? null,
+      thickness: type.thickness ?? null,
+      shape: type.shape || null,
+      technique: type.technique?.text || null,
+      series: type.series || null,
+      ruler: type.ruler?.[0]?.name || null,
+      engravers: [...new Set([...(type.obverse?.engravers || []), ...(type.obverse?.designers || []), ...(type.reverse?.engravers || []), ...(type.reverse?.designers || [])])].slice(0, 3),
+      edge: type.edge?.description ? String(type.edge.description).slice(0, 80) : null,
+      currency_name: type.value?.currency?.full_name || null,
       demonetized: !!type.demonetization?.is_demonetized,
+      demonetized_on: type.demonetization?.demonetization_date || null,
       value_text: type.value?.text || null,
       references: (type.references || []).map((r) => `${r.catalogue?.code || ''}# ${r.number}`.trim()).slice(0, 4),
       obverse_picture: type.obverse?.picture || null,
@@ -247,6 +296,9 @@ async function handlePrices(req, env, ctx, url) {
       picture_credit: type.obverse?.picture_copyright ? `${type.obverse.picture_copyright} (${type.obverse.picture_license_name || 'Numista'})` : null,
     },
     issue,
+    mint_status: mintStatus, // 'read' (letter on the coin) | 'only' | 'unread' (several mints, largest mintage used) | 'none'
+    mints,
+    melt: await meltFor(env, ctx, type, priceCur),
     issues: issues.slice(0, 80),
     year_sets_only: yearSetsOnly,
     currency: priceCur,
@@ -255,8 +307,30 @@ async function handlePrices(req, env, ctx, url) {
     prices,
     face,
     source: { name: 'Numista', url: `https://en.numista.com/catalogue/pieces${type.id}.html` },
-    checked_at: new Date().toISOString(),
+    checked_at: pricesAt || type._at || new Date().toISOString(), // the day Numista was really asked
   });
+}
+
+// Metal value (v2.6): fine weight from Numista x the spot price. Spot: gold-api.com (USD per troy ounce, free, no key), kept 6 h.
+async function meltFor(env, ctx, type, currency) {
+  const mc = metalContent(type.composition?.text, type.weight);
+  if (!mc) return null;
+  const src = `https://api.gold-api.com/price/${mc.symbol}`;
+  try {
+    const spot = await cached(env, ctx, `spot:v1:${mc.symbol}`, 6 * 3600, async () => {
+      const r = await fetch(src, { signal: AbortSignal.timeout(4000) });
+      const j = r.ok ? await r.json() : null;
+      return j && j.price > 0 && (j.currency || 'USD') === 'USD' ? { usd: +j.price, at: j.updatedAt || new Date().toISOString() } : null;
+    });
+    if (!spot) return null;
+    const f = await fxRates(env, ctx), usd = f?.rates?.USD, to = f?.rates?.[currency];
+    if (!usd || !to) return null;
+    const value = metalValue(mc.fine_grams, spot.usd, usd / to);
+    return value == null ? null : {
+      value, currency, metal: mc.metal, fineness: mc.fineness, fine_grams: mc.fine_grams, weight: type.weight,
+      spot: { usd_oz: spot.usd, at: spot.at }, fx: { source: f.source, date: f.date }, source: { name: 'gold-api.com', url: src },
+    };
+  } catch { return null; }
 }
 
 // ---------------------------------------------------------------- Gemini
@@ -343,7 +417,9 @@ Coins and banknotes:
   Euro facts: 1, 2 and 5 cent are copper (1c and 5c smooth edge, only the 2c has a groove); 10, 20 and 50 cent are Nordic gold: the 20 cent alone has the Spanish-flower outline with 7 notches, 10 cent (19.75 mm) and 50 cent (24.25 mm) have fine scallops; 1 euro = silver ring with gold centre, 2 euro = gold ring with silver centre. When the value is not printed, use these facts for your denomination guess, but still set denomination_visible false.
 - circulating: true if this is an everyday coin or note that is still legal tender today.
 - condition_grade: one of g, vg, f, vf, xf, au, unc, judged from wear on the high points; condition_pct 0-100.
-Watches: issuer_or_maker = brand, model, reference (case-back or dial numbers), caliber, era; condition_grade a short word.
+Watches: issuer_or_maker = the brand; model = the model or line name printed on the dial or case ("Seamaster", "Eurochron", "5 Automatic"), "" if none;
+  reference = the case-back number; caliber = the number on the movement, or on a Seiko case back the four digits before the dash; era = decade ("1980s");
+  leave reference and caliber "" unless you can read them. condition_grade a short word.
 search_query: a short catalogue search string WITHOUT the country or year: for coins and notes the denomination with unit ("20 euro cent"); if the value is not visible, only the unit ("euro cent"); for watches brand + model + reference.
 name: a short human name ("20 euro cent, Germany, 2004").
 side_visible: "obverse", "reverse", "both" or "".
@@ -426,7 +502,7 @@ async function sha256Hex(text) {
 
 // v2.5: the same photo always gets the same answer. Answers are cached by a hash of the request (prompt version, mode,
 // kind, notes, image bytes) for 30 days; the model chain can fall back to another model, so this also pins the reading.
-const IDENTIFY_VERSION = 'id-v25';
+const IDENTIFY_VERSION = 'id-v26';
 async function handleIdentify(req, env, ctx) {
   const len = Number(req.headers.get('Content-Length') || 0);
   if (len > MAX_BODY) throw new HttpError(413, 'too_large', 'Photos are too large. Send at most 4 photos of about 1 MB.');
@@ -578,38 +654,34 @@ async function groundedSources(env, ctx, p) {
 
 /** Tavily search API (free plan: 1,000 searches a month, no card). Returns real result URLs with page excerpts. */
 async function tavily(env, query, domains) {
-  const body = { query, search_depth: 'basic', max_results: 8, include_answer: false };
+  if (env.USED) env.USED.tavily++;
+  const body = { query, search_depth: 'basic', max_results: 10, include_answer: false };
   if (domains) body.include_domains = domains;
   try {
     const r = await fetch('https://api.tavily.com/search', {
       method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.TAVILY_API_KEY}` }, body: JSON.stringify(body), signal: AbortSignal.timeout(8000),
     });
+    if (r.status === 432 || r.status === 433) (env.QOFF ??= {}).tavily = true; // plan limit reached: off until next month
     if (!r.ok) return { status: r.status, results: [] };
     const j = await r.json();
-    return { status: 200, results: (j.results || []).filter((x) => /^https:\/\//.test(x.url || '')).map((x) => ({ title: String(x.title || '').slice(0, 160), url: x.url, snippet: String(x.content || '').replace(/\s+/g, ' ').slice(0, 700) })) };
+    return { status: 200, results: (j.results || []).filter((x) => /^https:\/\//.test(x.url || '')).map((x) => ({ title: String(x.title || '').slice(0, 160), url: x.url, text: String(x.content || '').slice(0, 6000) })) };
   } catch { return { status: 0, results: [] }; }
 }
 
-const MARKET_DOMAINS = ['chrono24.com', 'chrono24.de', 'ebay.com', 'ebay.de', 'catawiki.com', 'watchcharts.com', 'dorotheum.com', 'antiquorum.swiss', 'phillips.com', 'christies.com', 'sothebys.com', 'bonhams.com', 'liveauctioneers.com', 'invaluable.com', 'watchfinder.co.uk', 'chronocheck.de', 'lot-tissimo.com'];
+const MARKET_DOMAINS = ['chrono24.com', 'chrono24.de', 'ebay.com', 'ebay.de', 'catawiki.com', 'watchcharts.com', 'dorotheum.com', 'antiquorum.swiss', 'phillips.com', 'christies.com', 'sothebys.com', 'bonhams.com', 'liveauctioneers.com', 'invaluable.com', 'watchfinder.co.uk', 'chronocheck.de', 'lot-tissimo.com', 'everywatch.com'];
 
-/** Provider 2: search API results, then Gemini (no tools) reads the prices out of the excerpts. Null when no key. */
-async function searchedSources(env, ctx, p, q) {
+/** Provider 2: two searches (auction and listing sites, then the open web). The prices are read by the rules in market.js. */
+async function searchedSources(env, ctx, p) {
   if (!env.TAVILY_API_KEY) return null;
-  const kindWord = p.kind === 'watch' ? 'watch' : p.kind;
-  const runs = await Promise.all([tavily(env, `${q} ${kindWord} price sold`, MARKET_DOMAINS), tavily(env, `${q} ${kindWord} price`)]);
-  const seen = new Set();
-  const results = [];
-  for (const run of runs) for (const x of run.results) {
-    const k = x.url.replace(/[?#].*$/, '');
-    if (seen.has(k)) continue;
-    seen.add(k);
-    results.push(x);
-  }
-  const top = results.slice(0, 14);
-  const searchStatus = runs.map((x) => x.status).join('/');
-  if (!top.length) return { provider: 'Tavily web search', sources: [], search_status: searchStatus, results: 0 };
-  const { data, model } = await gemini(env, [{ text: marketExtractPrompt(p, top) }], MARKET_EXTRACT_SCHEMA);
-  return { provider: `Tavily web search + Gemini ${model} reading the results`, sources: itemsFromExtraction(data, top), search_status: searchStatus, results: top.length };
+  const blocked = await quotaBlocked(env, 'tavily');
+  if (blocked) return { provider: 'Tavily web search', results: [], quota: blocked };
+  const q = marketSearchQuery(p), word = p.kind === 'watch' ? 'watch' : p.kind;
+  const runs = await Promise.all([tavily(env, `${q} ${word} price sold`, MARKET_DOMAINS), tavily(env, `${q} ${word} price`)]);
+  const failed = runs.every((x) => x.status !== 200);
+  return {
+    provider: 'Tavily web search', results: mergeResults(runs.map((x) => x.results)), search_status: runs.map((x) => x.status).join('/'),
+    quota: env.QOFF?.tavily ? { scope: 'month', resets: quotaReset() } : null, error: failed ? 'search failed' : undefined,
+  };
 }
 
 async function handleMarket(req, env, ctx, url) {
@@ -619,7 +691,9 @@ async function handleMarket(req, env, ctx, url) {
   const p = { kind, brand: g('brand'), model: g('model'), ref: g('ref', 40), caliber: g('caliber', 40), era: g('era', 40), condition: g('condition', 40), name: g('name', 120) };
   const q = marketQuery(p);
   if (!q) throw new HttpError(400, 'bad_request', 'brand/model or name is required.');
-  const key = `market:v2:${kind}:${q.toLowerCase()}`;
+  const id = marketIdentity(p);
+  // v2.6: the caliber and era decide which listings count, so they are part of the key
+  const key = `market:v3:${kind}:${marketSearchQuery(p).toLowerCase()}:${id.movement}`;
   // v2.5: the range is in EUR; `currency` (the app currency) only adds an explicit ECB rate, never a silent conversion.
   const want = (url.searchParams.get('currency') || '').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 3);
   const withFx = async (o) => {
@@ -629,30 +703,46 @@ async function handleMarket(req, env, ctx, url) {
     return a && b ? { ...o, fx: { from: o.currency || 'EUR', to: want, rate: Math.round((a / b) * 1e6) / 1e6, source: f.source || 'ECB', date: f.date || null } } : o;
   };
   if (env.CACHE) { try { const hit = await env.CACHE.get(key, 'json'); if (hit) return json(req, await withFx({ ...hit, cached: true })); } catch {} }
-  await rateLimit(env, req, true); // uses Gemini: AI limiter (10/min/IP)
+  await rateLimit(env, req, true); // costs search credits: the strict limiter (10/min/IP)
 
-  const grounded = await groundedSources(env, ctx, p);
-  let got = grounded;
-  if (!got || !got.sources.length) {
-    const s = await searchedSources(env, ctx, p, q).catch((e) => ({ provider: 'Tavily web search', sources: [], error: e?.message }));
-    got = { ...(s || { provider: 'none', sources: [] }), grounding: grounded ? 'no prices' : 'unavailable (no grounding quota on this key)' };
+  const links = marketSearchLinks(id.ref || !id.caliber || q.includes(id.caliber) ? q : `${q} ${id.caliber}`, kind);
+  let got = { provider: 'none', error: undefined }, used = [], rejected = [], quota = null;
+  if (id.basis) { // a maker alone matches thousands of watches: no search, no price
+    const grounded = await groundedSources(env, ctx, p);
+    if (grounded) for (const s of grounded.sources) { // same check as for search results
+      const m = matchListing(s.title, id);
+      if (!m.match || s.kind === 'guide') rejected.push({ ...s, reason: m.reason || 'guide' });
+      else used.push({ ...s, match: m.match, date: /^\d{4}-\d\d/.test(s.date) ? s.date : '' });
+    }
+    if (grounded) got = grounded;
+    if (!used.length) {
+      got = (await searchedSources(env, ctx, p)) || got;
+      quota = got.quota || null;
+      const L = marketListings(got.results || [], p);
+      used = L.used; rejected.push(...L.rejected);
+    }
   }
-  const fx = await fxRates(env, ctx);
-  const sum = summarizeMarket(got.sources, fx);
-  const ok = sum.n > 0;
+  const sum = summarizeMarket(used, await fxRates(env, ctx), rejected);
+  const ok = sum.status === 'ok';
+  const reason = !id.basis ? 'not_specific' : quota && !used.length ? 'quota' : got.error ? 'search_failed' : ok ? '' : sum.too_wide ? 'too_wide' : sum.status === 'few' ? 'too_few' : 'none';
   const out = {
-    status: ok ? 'ok' : 'none',
-    query: q, piece: p, ...sum,
+    ...sum, query: q, piece: p, matched_by: id.basis, reason,
     basis_label: marketBasisLabel(sum.basis, sum.n),
-    provider: got.provider, grounding: got.grounding || 'used',
-    search: got.search_status != null ? { status: got.search_status, results: got.results ?? 0 } : undefined,
-    error: got.error || undefined,
-    search_links: marketSearchLinks(q, kind),
-    message: ok ? null : 'No live prices found for this model. Check the searches below.',
+    provider: got.provider, quota: quota || undefined, error: got.error || undefined,
+    search: got.search_status != null ? { status: got.search_status, results: got.results.length } : undefined,
+    search_links: links,
+    message: {
+      not_specific: 'The maker alone is not enough to look up prices. Add a photo of the case back or movement (reference or caliber number).',
+      quota: `The free web searches are used up${quota ? ` until ${quota.resets}` : ''}. Use the searches below.`,
+      search_failed: 'The web search did not answer. Use the searches below or scan again later.',
+      too_wide: 'The prices found are too far apart for one range. Compare the listings yourself.',
+      too_few: `Only ${sum.found} matching price${sum.found === 1 ? '' : 's'} found, too few for a range.`,
+      none: 'No live prices found for this watch. Use the searches below.',
+    }[reason] || null,
     checked_at: new Date().toISOString(),
   };
-  if (env.CACHE && !got.error) {
-    const put = env.CACHE.put(key, JSON.stringify(out), { expirationTtl: ok ? MARKET_TTL : MARKET_TTL_NONE }).catch(() => {});
+  if (env.CACHE && !got.error && !quota) {
+    const put = env.CACHE.put(key, JSON.stringify(out), { expirationTtl: sum.status === 'none' ? MARKET_TTL_NONE : MARKET_TTL }).catch(() => {});
     if (ctx?.waitUntil) ctx.waitUntil(put); else await put;
   }
   return json(req, await withFx(out));
@@ -660,7 +750,18 @@ async function handleMarket(req, env, ctx, url) {
 
 // ---------------------------------------------------------------- router
 export default {
-  async fetch(req, env, ctx) {
+  async fetch(req, bindings, ctx) {
+    const env = Object.create(bindings); // per-request counters next to the bindings
+    env.USED = { numista: 0, tavily: 0 };
+    env.QSTATE = {}; env.QOFF = {};
+    const res = await route(req, env, ctx);
+    const done = quotaFlush(env);
+    if (ctx?.waitUntil) ctx.waitUntil(done); else await done;
+    return res;
+  },
+};
+
+async function route(req, env, ctx) {
     const url = new URL(req.url);
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders(req) });
     const origin = req.headers.get('Origin');
@@ -668,7 +769,9 @@ export default {
     try {
       const p = url.pathname.replace(/\/+$/, '') || '/';
       if (p === '/' || p === '/health') {
-        return json(req, { ok: true, service: 'loupe-api', numista: !!env.NUMISTA_API_KEY, gemini: !!env.GEMINI_API_KEY, ebay: !!(env.EBAY_CLIENT_ID && env.EBAY_CLIENT_SECRET), market: { grounding: !!env.GEMINI_API_KEY, search: !!env.TAVILY_API_KEY }, cache: !!env.CACHE, ratelimit: !!(env.LIMIT_API && env.LIMIT_AI) });
+        const [qn, qt] = await Promise.all([quotaRead(env, 'numista'), quotaRead(env, 'tavily')]);
+        const month = { resets: quotaReset(), numista: { used: qn.n, limit: QUOTA.numista.limit }, tavily: { used: qt.n, limit: QUOTA.tavily.limit, off: !!qt.off } };
+        return json(req, { ok: true, version: '2.6.0', month, service: 'loupe-api', numista: !!env.NUMISTA_API_KEY, gemini: !!env.GEMINI_API_KEY, ebay: !!(env.EBAY_CLIENT_ID && env.EBAY_CLIENT_SECRET), market: { grounding: !!env.GEMINI_API_KEY, search: !!env.TAVILY_API_KEY }, cache: !!env.CACHE, ratelimit: !!(env.LIMIT_API && env.LIMIT_AI) });
       }
       if (p === '/identify' && req.method === 'POST') { await rateLimit(env, req, true); return await handleIdentify(req, env, ctx); }
       if (req.method !== 'GET') throw new HttpError(405, 'method_not_allowed', 'Use GET.');
@@ -683,8 +786,7 @@ export default {
       const extra = e?.retryAfter ? { 'Retry-After': String(e.retryAfter) } : {};
       return json(req, { error: e?.code || 'internal', message: e instanceof HttpError ? e.message : 'Server error.' }, status, extra);
     }
-  },
-};
+}
 
 // Exported for tools/smoke-precise.mjs --local (runs this handler in Node with keys from env).
 export { resolveIssuer };

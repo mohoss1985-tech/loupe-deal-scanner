@@ -430,6 +430,33 @@ renderSettings(rootEl, {onChange})
 // ui/collection.js (A)
 renderCollection(rootEl, store, {onOpen})
 ```
+### Data contract added in v2.6
+```js
+// GET /market -> Appraisal.market
+{ status: 'ok'|'few'|'none',          // few = matching listings, but no range (low/mid/high are null)
+  basis: 'sold'|'asking'|'none', basis_label, matched_by: 'reference'|'caliber'|'model'|'',
+  reason: ''|'too_few'|'too_wide'|'none'|'not_specific'|'quota'|'search_failed', message,
+  n, found, low, mid, high, currency: 'EUR', min_needed: {sold: 3, asking: 5}, too_wide,
+  rejected, rejected_reasons: {shipping, other_model, other_caliber, part, duplicate, outlier, ...: count},
+  sources: [{ title, site, url, price, currency, price_eur, kind: 'sold'|'asking', date /* sale day or '' */, match: 'same'|'similar', used }],
+  search_links, fx_note, fx?, quota?: {scope: 'month'|'day', resets}, checked_at }
+
+// GET /prices (new parameter: mint=J) -> Appraisal.catalogue, Appraisal.melt
+type: { ..., weight, size, thickness, shape, technique, series, ruler, engravers[], edge, currency_name, demonetized, demonetized_on }
+mint_status: 'read'|'only'|'unread'|'none', mints: ['D','F']   // unread: the price is that of the largest mintage
+melt: null | { value, currency, metal, fineness, fine_grams, weight, spot: {usd_oz, at}, fx: {source, date}, source: {name, url} }
+checked_at   // the day Numista was really asked, also for a cached answer
+
+// used-up month: 429 {error: 'catalogue_quota', message} from /candidates and /prices; /market answers 200 with reason 'quota'
+// GET /health -> month: {resets, numista: {used, limit}, tavily: {used, limit, off}}
+
+// lib/watchref.js
+WATCH_SOURCES  {id: {name, url, licence}}
+WATCH_BRANDS   [{id, brand, aliases?, country, facts: [[text, sourceId, onlyIf?]], date: [...], flags: [...], lines?: [[regex, label, sinceYear, sourceId]]}]
+WATCH_CALIBERS [{maker, caliber, type, jewels, vph, reserve_h, diameter_mm, years: [from|null, to|null]|null, note, src}]   // null = the page does not say
+WATCH_REFS     [{maker, ref, name, caliber, years, text, src}]
+watchReference({brand, model, name, ref, caliber, era}) -> null | {brand, caliber, reference, conflicts[], flags[], dating[], facts[], checked}  // each line {text, src: {name, url, licence}}
+```
 `main.js` (A) is the only file that imports across areas. It owns routing, state, the dock, toasts, timing for stats, and the call to `computeDeal` before `hud.verdict`.
 
 ## 9. Parallel build rules

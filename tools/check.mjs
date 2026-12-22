@@ -270,11 +270,6 @@ try {
   const links = M.marketSearchLinks('Ruhla Eurochron', 'watch');
   T('search links: Chrono24 + eBay sold + Catawiki', links.map((l) => l.site), ['Chrono24', 'eBay', 'Catawiki']);
   T('eBay link is a SOLD search', /LH_Sold=1&LH_Complete=1/.test(links[1].url) && /_nkw=Ruhla%20Eurochron/.test(links[1].url), true);
-  T('price in text: 154', M.priceInText(154, 'Ruhla Listing: $154 Ruhla eurochron'), true);
-  T('price in text: 1.234,50', M.priceInText(1234.5, 'Zuschlag 1.234,50 €'), true);
-  T('price in text: 1,250', M.priceInText(1250, 'Sold for $1,250 on'), true);
-  T('price not in text -> false', M.priceInText(999, 'Ruhla Listing: $154'), false);
-  T('price 15 not matched inside 154', M.priceInText(15, 'Listing: $154'), false);
   // grounded provider: lines pinned to groundingChunks through groundingSupports; ungrounded lines dropped
   const gText = '120 | EUR | sold | 2026-10 | Catawiki | Ruhla Eurochron chronograph\n154 | USD | asking | | Chrono24 | Ruhla eurochron NOS\n999 | EUR | sold | 2026-01 | Nowhere | made up line';
   const gm = {
@@ -285,23 +280,55 @@ try {
   const g = M.parseGroundedText(gText, gm);
   T('grounded: 2 lines kept, invented line dropped', g.map((x) => [x.price, x.currency, x.kind, x.url]), [[120, 'EUR', 'sold', gm.groundingChunks[0].web.uri], [154, 'USD', 'asking', 'https://www.chrono24.com/ruhla/eurochron--id1.htm']]);
   T('grounded: no metadata -> nothing', M.parseGroundedText(gText, {}).length, 0);
-  // search provider: URL always from results[i]; price must be in that result's text; parts/other models dropped
-  const results = [
-    { title: 'Ruhla eurochron for $154 - Chrono24', url: 'https://www.chrono24.com/a--id5.htm', snippet: 'Ruhla Listing: $154 Ruhla eurochron 1980s' },
-    { title: 'Ruhla Eurochron men\'s watch - Catawiki', url: 'https://www.catawiki.com/en/l/1', snippet: 'Final bid € 120. Closed 2026-10.' },
-    { title: 'Ruhla case only', url: 'https://www.ebay.de/itm/2', snippet: 'Gehäuse 25 EUR' },
+  // ---- v2.6 price rules. Fixtures are short made-up texts in the shape of real result pages.
+  const now = Date.parse('2026-12-22T12:00:00Z');
+  const fx = { source: 'test', date: '2026-12-22', rates: { EUR: 1, USD: 0.9, GBP: 1.2, BRL: 0.15 } };
+  const run = (res, p) => { const L = M.marketListings(M.mergeResults([res]), p, now); return { ...M.summarizeMarket(L.used, fx, L.rejected), used: L.used, rej: L.rejected }; };
+  T('search text carries caliber and era', M.marketSearchQuery({ brand: 'Seiko', model: 'Seiko 5 Automatic', caliber: 'cal. 7009A', era: '1980s' }), 'Seiko 5 Automatic cal. 7009A 1980s');
+  T('identity: reference, caliber, model, maker only', [{ brand: 'Omega', ref: '165.002' }, { brand: 'Seiko', model: '5 Automatic', caliber: '7009' }, { brand: 'Ruhla', model: 'Eurochron' }, { brand: 'Omega', name: 'Omega watch' }].map((p) => M.marketIdentity(p).basis), ['reference', 'caliber', 'model', '']);
+  T('a country in the read name is not a model word', [M.marketQuery({ brand: 'Ruhla', name: 'Ruhla Eurochron watch, Germany' }), M.marketIdentity({ brand: 'Ruhla', name: 'Ruhla Eurochron watch, Germany' }).model], ['Ruhla Eurochron', ['eurochron']]);
+  // Regression 1: live scan 2026-12-22, Seiko 5 Automatic cal. 7009, 1980s: modern watches, shipping and coupons were counted
+  const SEIKO = { kind: 'watch', brand: 'Seiko', model: '5 Automatic', caliber: '7009', era: '1980s' };
+  const seikoRes = [
+    { title: 'Seiko 5 Automatic 7009 for $160 - Chrono24', url: 'https://www.chrono24.com/seiko/x--id111.htm', text: 'Seiko 5 Automatic cal 7009 from 1982. Price $160 + $39 shipping to Germany' },
+    { title: 'Seiko 5 Sports SNK385', url: 'https://shop.example/products/snk385', text: 'Seiko 5 Automatic SNK385K1, caliber 7S26. Price $125. Save $15 with coupon' },
+    { title: 'Seiko 5 Automatic SNKL23', url: 'https://shop.example/products/snkl23', text: 'Seiko 5 Automatic SNKL23, new. R$ 161,00 em 3x R$ 55,00' },
+    { title: 'Seiko 5 Automatic 7009 | eBay', url: 'https://www.ebay.de/b/seiko-7009/1', text: 'Seiko 5 Automatic 7009-3130 Day Date EUR 125,00 EUR 9,00 Versand Seiko 5 Automatic 7S26-02V0 EUR 109,00 EUR 5,49 Versand Zifferblatt Seiko 5 7009 EUR 33,53 EUR 4,00 Versand Vintage Seiko 5 Automatic 7009-876A gold EUR 140,00 Kostenloser Versand Seiko 5 Automatic 7009 blau EUR 87,810 Gebote Seiko 5 Automatic 7009-8028 1981 EUR 110,00' },
+    { title: 'Vintage Seiko 5 7009', url: 'https://www.kleinanzeigen.de/s-anzeige/seiko/9', text: 'Seiko 5 Automatic Kaliber 7009, 1980er. Preis 100 € VB' },
   ];
-  const ext = { items: [{ i: 0, price: 154, currency: 'USD', kind: 'asking', date: '', match: 'same' }, { i: 1, price: 120, currency: 'EUR', kind: 'sold', date: '2026-10', match: 'same' },
-    { i: 2, price: 25, currency: 'EUR', kind: 'asking', match: 'part' }, { i: 1, price: 300, currency: 'EUR', kind: 'sold', match: 'same' }, { i: 9, price: 50, currency: 'EUR', kind: 'sold', match: 'same' }] };
-  const items = M.itemsFromExtraction(ext, results);
-  T('extraction: invented price, part and bad index dropped', items.map((x) => [x.price, x.kind, x.site, x.url]), [[154, 'asking', 'Chrono24', results[0].url], [120, 'sold', 'Catawiki', results[1].url]]);
-  const fx = { source: 'test', date: '2026-12-22', rates: { EUR: 1, USD: 0.9 } };
-  const sum = M.summarizeMarket(items, fx);
-  T('summary: mixed basis, EUR, FX noted', [sum.basis, sum.n, sum.low, sum.mid, sum.high, /USD to EUR/.test(sum.fx_note || '')], ['mixed', 2, 125, 129, 134, true]);
-  const sold = M.summarizeMarket([...items, { ...items[1], url: 'https://www.ebay.com/itm/9', price: 100, site: 'eBay' }], fx);
-  T('summary: 2+ sold -> sold basis uses sold only', [sold.basis, sold.n, sold.mid], ['sold', 2, 110]);
-  T('summary: nothing -> none', [M.summarizeMarket([], fx).basis, M.summarizeMarket([], fx).mid], ['none', null]);
+  const sk = run(seikoRes, SEIKO);
+  T('Seiko 7009: only 7009 watches count', sk.used.map((x) => x.price).sort((a, b) => a - b), [100, 110, 125, 140, 160]);
+  T('Seiko 7009: SNK models, shipping, coupon, instalment, dial and open bid are out', [15, 39, 125.5, 161, 55, 109, 33.53, 87.81].some((x) => sk.used.some((u) => u.price === x)), false);
+  T('Seiko 7009: five listings give an asking range', [sk.status, sk.basis, sk.n, sk.low, sk.mid, sk.high], ['ok', 'asking', 5, 110, 125, 140]);
+  T('Seiko 7009: one price per listing page', sk.used.filter((x) => x.url.includes('id111')).length, 1);
+  T('reasons are counted', sk.rejected_reasons.shipping >= 3 && sk.rejected_reasons.open_bid === 1, true);
+  const sk4 = run(seikoRes.slice(0, 4), SEIKO);
+  T('four listings: shown one by one, no range', [sk4.status, sk4.basis, sk4.n, sk4.low, sk4.mid, sk4.sources.length], ['few', 'none', 0, null, null, 4]);
+  // Regression 2: live scan 2026-12-22, Omega Seamaster 165.002 cal. 552, 1960s: watch years as sale dates, another model's page
+  const OMEGA = { kind: 'watch', brand: 'Omega', model: 'Seamaster', ref: '165.002', caliber: '552', era: '1960s' };
+  const lots = 'Omega Seamaster 165.002 circa 1965 Estimate: $500—700 [...] Recent results OmegaSeamaster 165.002 Sold 515USD Auction House One • UK May 21 - May 21, 2026 Beat EST by 92% OmegaSeamaster 165.002 Sold 866USD Auction House Two • US May 18 - May 22, 2026';
+  const omegaRes = [
+    { title: 'Omega Seamaster 165.002 1965 | Lot 94', url: 'https://everywatch.com/omega/seamaster/165002/watch-1', text: lots },
+    { title: 'Seamaster Companion 300 Military', url: 'https://everywatch.com/omega/seamaster-companion-300-military/watch-2', text: 'Omega Seamaster 300 1998 Sold 4,900USD Auction House Three • UK May 2, 2026' },
+  ];
+  const om = run(omegaRes, OMEGA);
+  T('Omega: two lots never make a sold range', [om.status, om.basis, om.n, om.mid], ['few', 'none', 0, null]);
+  T('Omega: lots with house and sale date', om.sources.map((x) => [x.price, x.kind, x.date, x.title]), [[866, 'sold', '2026-05-22', 'Sold at House Two'], [515, 'sold', '2026-05-21', 'Sold at House One']]);
+  T('Omega: another Seamaster and the estimate are out', [4900, 500, 700].some((x) => om.used.some((u) => u.price === x)), false);
+  const om3 = run([{ ...omegaRes[0], text: lots + ' OmegaSeamaster 165.002 Sold 646USD Auction House Four • UK Apr 29 - Apr 29, 2026' }], OMEGA);
+  T('Omega: three dated lots give a sold range', [om3.status, om3.basis, om3.n, om3.low, om3.mid, om3.high], ['ok', 'sold', 3, 522, 581, 680]);
+  T('the same lot on two pages counts once', run([omegaRes[0], { ...omegaRes[0], url: 'https://everywatch.com/other' }], OMEGA).found, 2);
+  T('undated sale: shown, not counted', run([{ title: 'x', url: 'https://a.example/list', text: 'Omega Seamaster 165.002 sold for $500 Omega Seamaster 165.002 steel sold for $600 Omega Seamaster 165.002 gold sold for $700' }], OMEGA).status, 'few');
+  T('sale date: full date yes, watch year no', [M.saleDate('Sold 21.05.2026', now), M.saleDate('from 1965', now), M.saleDate('made 1998', now), M.saleDate('May 2026', now), M.saleDate('Mar 3, 2031', now)], ['2026-05-21', '', '', '2026-05', '']);
+  T('other caliber, era, clock, part', [['Omega Seamaster cal. 1012', { brand: 'Omega', model: 'Seamaster', caliber: '552' }], ['Ruhla Eurochron 2012', { brand: 'Ruhla', model: 'Eurochron', era: '1980s' }], ['Ruhla Eurochron Wecker', { brand: 'Ruhla', model: 'Eurochron' }], ['Omega Seamaster 552 parts', { brand: 'Omega', caliber: '552' }]].map(([t, p]) => M.matchListing(t, M.marketIdentity(p)).reason), ['other_caliber', 'other_era', 'other_item', 'part']);
+  T('same caliber, other reference: similar, never counted', M.matchListing('Omega Seamaster 14774 cal. 552', M.marketIdentity(OMEGA)).match, 'similar');
+  T('prices far apart: no range', run([{ title: 'x', url: 'https://a.example/l', text: [40, 41, 42, 100, 160, 165, 168].map((x, i) => `Ruhla Eurochron n${i} type${i} ${x} EUR`).join(' ') }], { brand: 'Ruhla', model: 'Eurochron' }).low, null);
+  T('summary: nothing -> none', [M.summarizeMarket([], fx).status, M.summarizeMarket([], fx).mid], ['none', null]);
   T('basis label', M.marketBasisLabel('sold', 4), '4 sold results');
+  T('used and left out are shown', S.marketCountText({ n: 5, rejected_reasons: { shipping: 9, other_model: 3, part: 1 } }), '5 used, 4 left out (other watches, parts)');
+  const fewHtml = S.priceSourceHtml({ engine: 'precise', price_basis: 'none', market: { ...om, message: 'Only 2 matching prices found, too few for a range.', search_links: links, checked_at: '2026-12-22T11:00:00Z' } });
+  T('few: listings with links, no range', (fewHtml.match(/<li>/g) || []).length === 2 && /2 matching prices, no range/.test(fewHtml) && /too few for a range/.test(fewHtml), true);
+  const items = [{ title: 'Ruhla eurochron', site: 'Chrono24', url: 'https://www.chrono24.com/a--id5.htm', price: 154, currency: 'USD', kind: 'asking' }, { title: 'Ruhla Eurochron', site: 'Catawiki', url: 'https://www.catawiki.com/en/l/1', price: 120, currency: 'EUR', kind: 'sold', date: '2026-10' }];
   // rendering: coin (Numista type page), face value, watch top 3 + "see all", watch fallback with search links
   const cat = { title: '20 Euro Cents (1st map)', issuer: 'Germany', url: 'https://en.numista.com/catalogue/pieces109.html', checked_at: '2026-12-22T10:00:00Z', grade: 'vf' };
   const coin = S.priceSourceHtml({ engine: 'precise', price_basis: 'catalogue', catalogue: cat, grade_prices: { grade: 'vf' } });
@@ -309,7 +336,7 @@ try {
   T('coin: says catalogue guide + checked date', /Catalogue guide/.test(coin) && /checked 2026-12-22/.test(coin), true);
   const face = S.priceSourceHtml({ engine: 'precise', price_basis: 'face_value', catalogue: cat });
   T('face value: legal tender + Numista link', /Face value \(legal tender\)/.test(face) && /pieces109\.html/.test(face), true);
-  const mkt = { status: 'ok', n: 2, basis: 'mixed', basis_label: M.marketBasisLabel('mixed', 2), sources: [...items, { ...items[1], url: 'https://www.ebay.com/itm/9', site: 'eBay' }, { ...items[1], url: 'https://www.ebay.com/itm/10', site: 'eBay' }], search_links: links, checked_at: '2026-12-22T11:00:00Z', fx_note: sum.fx_note };
+  const mkt = { status: 'ok', n: 4, basis: 'asking', basis_label: M.marketBasisLabel('asking', 4), sources: [...items, { ...items[1], url: 'https://www.ebay.com/itm/9', site: 'eBay' }, { ...items[1], url: 'https://www.ebay.com/itm/10', site: 'eBay' }], search_links: links, checked_at: '2026-12-22T11:00:00Z', fx_note: 'Converted USD to EUR.' };
   const w = S.priceSourceHtml({ engine: 'precise', price_basis: 'market_asking', market: mkt });
   T('watch: top 3 source links only', (w.match(/<li>/g) || []).length, 3);
   T('watch: sold/asking labels', /ps-kind asking">asking/.test(w) && /ps-kind sold">sold/.test(w), true);
@@ -319,13 +346,69 @@ try {
   const none = S.priceSourceHtml({ engine: 'precise', price_basis: 'none', market: { status: 'none', sources: [], search_links: links, checked_at: '2026-12-22T11:00:00Z' } });
   T('watch fallback: honest + Chrono24 and eBay sold searches', /No live prices found/.test(none) && /chrono24\.com\/search/.test(none) && /LH_Sold=1/.test(none) && />eBay sold</.test(none), true);
   T('other engines: no source block', S.priceSourceHtml({ engine: 'gemini', price_basis: 'sold_listings' }), '');
-  T('deal label names the basis', [S.priceSourceLabel({ price_basis: 'market_sold', market: { n: 3 } }), S.priceSourceLabel({ price_basis: 'catalogue', grade_prices: { grade: 'vf' } })], ['3 sold results found on the web (median)', 'Numista catalogue guide, grade VF']);
+  T('deal label names the basis', [S.priceSourceLabel({ price_basis: 'market_sold', market: { n: 3 } }), S.priceSourceLabel({ price_basis: 'catalogue', grade_prices: { grade: 'vf' } })], ['3 dated sales found on the web (median)', 'Numista catalogue guide, grade VF']);
   const full = S.sourcesListHtml({ market: mkt, sources: [] });
   T('full list: every source + search links', (full.match(/<li>/g) || []).length === 4 && /Search it yourself/.test(full), true);
   const esc1 = S.priceSourceHtml({ engine: 'precise', price_basis: 'market_sold', market: { ...mkt, sources: [{ ...items[0], site: '<img src=x onerror=1>' }] } });
   T('source text is escaped', /<img src=x/.test(esc1), false);
 } catch (e) {
   fail('market check crashed: ' + (e.stack || e.message));
+}
+
+// ---- v2.6 coins: metal value, mint letter; watch reference data; monthly allowances ----
+try {
+  const N = await import(pathToFileURL(join(ROOT, 'src/lib/numis.js')).href);
+  const R = await import(pathToFileURL(join(ROOT, 'src/lib/watchref.js')).href);
+  const S = await import(pathToFileURL(join(ROOT, 'src/ui/sheet.js')).href);
+  const W = (await import(pathToFileURL(join(ROOT, 'worker/src/index.js')).href)).default;
+  const T = (name, got, want) => (JSON.stringify(got) === JSON.stringify(want) ? ok(`v2.6: ${name}`) : fail(`v2.6: ${name}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`));
+  T('fine silver of 5 Francs 1960', N.metalContent('Silver (.835)', 12), { metal: 'silver', symbol: 'XAG', fineness: 0.835, fine_grams: 10.02 });
+  T('gold, and silver with copper', [N.metalContent('Gold (.900)', 6.45)?.fine_grams, N.metalContent('Silver (.625) (Copper .375)', 11.2)?.fine_grams], [5.805, 7]);
+  T('no metal value for plated, Nordic gold, bimetal, unknown fineness', ['Silver plated copper', 'Nordic gold', 'Bimetallic: silver (.900) center in gold ring', 'Silver', 'Copper-nickel'].map((c) => N.metalContent(c, 10)), [null, null, null, null, null]);
+  T('one ounce at 40 USD, 0.9 EUR per USD', N.metalValue(31.1034768, 40, 0.9), 36);
+  const iss = [{ id: 1, year: 1951, mint_letter: 'D', mintage: 20 }, { id: 2, year: 1951, mint_letter: 'F', mintage: 24 }, { id: 3, year: 1951, mint_letter: 'J', mintage: 21 }, { id: 4, year: 1951, mint_letter: 'J', set: true }];
+  T('mint letter read -> that issue', (({ issue, mint_status }) => [issue.id, mint_status])(N.pickIssue(iss, '1951', 'j')), [3, 'read']);
+  T('mint letter not read -> flagged, largest mintage', (({ issue, mint_status, mints }) => [issue.id, mint_status, mints])(N.pickIssue(iss, '1951')), [2, 'unread', ['D', 'F', 'J']]);
+  const cat = { title: '5 Deutsche Mark', issuer: 'Germany', url: 'https://en.numista.com/x', weight: 11.2, size: 29, demonetized: true, demonetized_on: '1975-08-01', mint_status: 'unread', mints: ['D', 'F'], issue: { year: 1951, mint_letter: 'F', mintage: 24000000 } };
+  T('unread mint: no mintage claimed', /24,000,000/.test(S.preciseHtml({ engine: 'precise', catalogue: cat })), false);
+  T('coin facts: weight, size, end of legal tender', ['11.2 g', '29 mm', 'ended 1975-08-01'].every((x) => S.coinFactsHtml(cat).includes(x)), true);
+  const melt = { value: 12.53, currency: 'EUR', metal: 'silver', fineness: 0.835, fine_grams: 10.02, weight: 12, spot: { usd_oz: 41.58, at: '2026-12-22T10:00:00Z' }, fx: { source: 'ECB' }, source: { name: 'gold-api.com', url: 'https://api.gold-api.com/price/XAG' } };
+  const mh = S.meltHtml({ value_mid: 11.96, currency: 'EUR', melt });
+  T('metal value: sum, source link and day', ['12.53', 'Higher than the catalogue', 'https://api.gold-api.com/price/XAG', '2026-12-22'].every((x) => mh.includes(x)), true);
+  // every fact in the dataset has a page behind it
+  const known = (s) => /^https:\/\//.test(R.wrSource(s).url) && !!R.wrSource(s).name;
+  const lines = R.WATCH_BRANDS.flatMap((b) => [...(b.facts || []), ...(b.date || []), ...(b.flags || [])].map((x) => x[1]).concat((b.lines || []).map((l) => l[3])));
+  T('every maker fact has a source page', lines.length > 50 && lines.every((s) => R.WATCH_SOURCES[s] && known(s)), true);
+  T('every movement and reference has a source page', [...R.WATCH_CALIBERS, ...R.WATCH_REFS].every((c) => known(c.src)), true);
+  T('every source names its licence', Object.values(R.WATCH_SOURCES).every((s) => s.licence), true);
+  T('no prices in the dataset', /€|\$\d|\bEUR\b|\bUSD\b/.test(JSON.stringify([R.WATCH_BRANDS, R.WATCH_CALIBERS, R.WATCH_REFS])), false);
+  T('no duplicate movements', new Set(R.WATCH_CALIBERS.map((c) => c.maker + c.caliber)).size, R.WATCH_CALIBERS.length);
+  const ref = (p) => { const r = R.watchReference(p); return r && [r.brand?.name || null, r.caliber?.caliber || null, r.reference?.ref || null, r.conflicts.length]; };
+  T('match: caliber letter, reference number, alias, movement maker', [ref({ brand: 'Seiko', caliber: '7009A', era: '1980s' }), ref({ brand: 'SEIKO', ref: '6119-8083' }), ref({ brand: 'Omega', ref: 'ST 165.0002', caliber: 'cal. 552', era: '1960s' }), ref({ brand: 'UMF Ruhla' }), ref({ brand: 'Dugena', caliber: 'AS 1580' })],
+    [['Seiko', '7009', null, 0], ['Seiko', '6119', null, 0], ['Omega', '552', '165.002', 0], ['Ruhla', null, null, 0], [null, '1580', null, 0]]);
+  T('no match: a bare number of another maker, an unknown maker', [ref({ brand: 'Seiko', caliber: '7750' }), ref({ brand: 'Nobody', caliber: '7750' })], [['Seiko', null, null, 0], null]);
+  T('era conflict is reported', R.watchReference({ brand: 'Seiko', model: '5', caliber: '7009', era: '1960s' }).conflicts[0].text, 'The era read is 1960s, but caliber 7009 was made about 1977 to 1996.');
+  T('reference block: links, escaped', (() => { const h = S.watchRefHtml({ category: 'watch', maker_or_issuer: 'Vostok', name: '<b>x', clues: { era: '<img>' } }); return /third parties/.test(h) && /wikipedia\.org/.test(h) && !/<img/.test(h); })(), true);
+  T('no block for coins', S.watchRefHtml({ category: 'coin', maker_or_issuer: 'Omega' }), '');
+  // allowances: an empty month blocks new calls, says when it starts again, and never reaches the paid-for API
+  const real = globalThis.fetch; let calls = 0;
+  globalThis.fetch = async (u) => { if (/numista|tavily/.test(String(u))) calls++; return new Response('{"rates":{"USD":1.07},"date":"2026-12-22"}'); };
+  try {
+    const kv = (o) => ({ get: async (k) => { for (const [p, v] of Object.entries(o)) if (k.startsWith(p)) return v; return null; }, put: async (k, v) => { o[k] = JSON.parse(v); } });
+    const call = async (path, env) => { const r = await W.fetch(new Request('https://l.test' + path), env, { waitUntil() {} }); return { status: r.status, ...(await r.json()) }; };
+    const c = await call('/prices?type=1&year=1960', { NUMISTA_API_KEY: 'x', CACHE: kv({ 'quota:numista': { n: 1900 } }) });
+    T('Numista month used up', [c.status, c.error, /starts again on 20\d\d-\d\d-01/.test(c.message)], [429, 'catalogue_quota', true]);
+    const m = await call('/market?kind=watch&brand=Ruhla&model=Eurochron', { TAVILY_API_KEY: 'x', CACHE: kv({ 'quota:tavily': { n: 950 } }) });
+    T('web search month used up: links stay', [m.status, m.reason, m.search_links.length], ['none', 'quota', 3]);
+    T('blocked calls never leave the Worker', calls, 0);
+    const store = {}; const envOk = { TAVILY_API_KEY: 'x', CACHE: kv(store) };
+    await call('/market?kind=watch&brand=Ruhla&model=Eurochron', envOk); await new Promise((r) => setTimeout(r, 20));
+    T('two searches are counted', Object.entries(store).find(([k]) => k.startsWith('quota:tavily'))?.[1].n, 2);
+    const v = await call('/market?kind=watch&brand=Omega&name=Omega%20watch', envOk);
+    T('a maker alone is not searched', [v.reason, calls], ['not_specific', 2]);
+  } finally { globalThis.fetch = real; }
+} catch (e) {
+  fail('v2.6 check crashed: ' + (e.stack || e.message));
 }
 
 // ---- camera release (v2.3.1): stream tracks are stopped after capture / on hide ----

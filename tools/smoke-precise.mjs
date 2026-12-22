@@ -3,7 +3,7 @@
 //   node tools/smoke-precise.mjs                 -> hits the deployed Worker (PRECISE_API in src/engine/precise.js)
 //   node tools/smoke-precise.mjs https://x.dev   -> hits that URL
 //   node tools/smoke-precise.mjs --local         -> runs worker/src/index.js in Node; keys from env
-//                                                   (NUMISTA_API_KEY, GEMINI_API_KEY, optional EBAY_CLIENT_ID/SECRET)
+//                                                   (NUMISTA_API_KEY, GEMINI_API_KEY, optional TAVILY_API_KEY, EBAY_CLIENT_ID/SECRET)
 // Keys are never printed. Inside the sandbox add NODE_USE_ENV_PROXY=1.
 // Checks: 20 euro cent (Germany 2004) -> catalogue match + value €0.20 (face-value rule);
 //         /identify on a real 20-cent photo (Numista catalogue picture, fetched at run time, not stored) -> €0.20 end to end;
@@ -29,7 +29,7 @@ if (LOCAL) {
   const store = new Map();
   const env = {
     NUMISTA_API_KEY: process.env.NUMISTA_API_KEY, GEMINI_API_KEY: process.env.GEMINI_API_KEY,
-    EBAY_CLIENT_ID: process.env.EBAY_CLIENT_ID, EBAY_CLIENT_SECRET: process.env.EBAY_CLIENT_SECRET,
+    EBAY_CLIENT_ID: process.env.EBAY_CLIENT_ID, EBAY_CLIENT_SECRET: process.env.EBAY_CLIENT_SECRET, TAVILY_API_KEY: process.env.TAVILY_API_KEY,
     CACHE: { async get(k) { return store.has(k) ? JSON.parse(store.get(k)) : null; }, async put(k, v) { store.set(k, v); } },
   };
   call = (path, init) => worker.fetch(new Request('https://local.test' + path, init), env, { waitUntil() {} });
@@ -205,11 +205,30 @@ if (!args.includes('--no-ai') && !ONLY_FR) {
     const mj = m.j || {};
     const real = (mj.sources || []).filter((x) => /^https:\/\//.test(x.url || ''));
     const honest = mj.status === 'none' && (mj.search_links || []).some((l) => /chrono24\.com\/search/.test(l.url)) && (mj.search_links || []).some((l) => /LH_Sold=1/.test(l.url));
-    T('Ruhla /market -> sourced prices (>=1 real URL) or honest fallback with searches', m.status === 200 && ((mj.status === 'ok' && real.length >= 1 && mj.mid > 0) || honest),
-      `${m.status} status=${mj.status} q="${mj.query}" ${mj.mid != null ? `EUR ${mj.low}-${mj.high} (mid ${mj.mid}, ${mj.basis_label})` : mj.message || mj.error || ''} · grounding=${mj.grounding} · provider=${mj.provider}`);
+    T('Ruhla /market -> sourced prices (>=1 real URL) or honest fallback with searches', m.status === 200 && ((mj.status === 'ok' && real.length >= 5 && mj.mid > 0) || (mj.status === 'few' && real.length >= 1 && mj.mid == null) || honest),
+      `${m.status} status=${mj.status} q="${mj.query}" ${mj.mid != null ? `EUR ${mj.low}-${mj.high} (mid ${mj.mid}, ${mj.basis_label})` : mj.message || mj.error || ''} · left out ${mj.rejected} · provider=${mj.provider}`);
     for (const x of real.slice(0, 6)) console.log(`        ${x.kind} ${x.price} ${x.currency} · ${x.site} · ${x.url}`);
     if (mj.status !== 'ok') for (const l of (mj.search_links || [])) console.log(`        search: ${l.url}`);
   }
+}
+
+// 5c. v2.6 silver coins: metal value with its source, and the mint letter picks the issue
+{
+  const p = (await getJ('/prices?type=679&year=1960&currency=EUR')).j;
+  T('5 Francs 1960: silver value with source and day', p?.melt?.fine_grams === 10.02 && p.melt.value > 0 && /gold-api/.test(p.melt.source?.url || '') && !!p.melt.spot?.at, JSON.stringify(p?.melt));
+  const d = (await getJ('/prices?type=1933&year=1951&mint=J&currency=EUR')).j;
+  T('5 DM 1951 with mint letter J -> the J issue', d?.issue?.mint_letter === 'J' && d.mint_status === 'read', JSON.stringify(d?.issue));
+}
+// 5d. v2.6 watches seen going wrong on 2026-12-22 (needs the search key; costs 4 search credits when not cached)
+if (!args.includes('--no-search')) for (const [name, qs, bad] of [
+  ['Seiko 5 cal. 7009', { brand: 'Seiko', model: 'Seiko 5 Automatic', caliber: '7009', era: '1980s' }, /SNK|7S26/i],
+  ['Omega Seamaster 165.002', { brand: 'Omega', model: 'Seamaster', ref: '165.002', caliber: '552', era: '1960s' }, /companion|300 military/i],
+]) {
+  const m = (await getJ('/market?kind=watch&' + new URLSearchParams(qs))).j || {};
+  const used = (m.sources || []).filter((x) => x.used);
+  const min = m.basis === 'sold' ? 3 : 5;
+  T(`${name}: only this watch, or no range`, m.status === 'ok' ? m.n >= min && !used.some((x) => bad.test(x.title + x.url)) && (m.basis !== 'sold' || used.every((x) => /^20\d\d-\d\d/.test(x.date))) : m.mid == null,
+    `status=${m.status} ${m.basis} n=${m.n} EUR ${m.low}/${m.mid}/${m.high} left out ${m.rejected}`);
 }
 
 // 6. comps
@@ -224,5 +243,7 @@ T('CORS allows the Pages origin', o1.headers.get('access-control-allow-origin') 
 T('CORS refuses other origins', o2.status === 403 && !o2.headers.get('access-control-allow-origin'));
 
 const bad = res.filter((x) => !x).length;
+const use = (await getJ('/health')).j?.month;
+if (use) console.log('Used this month: ' + JSON.stringify(use));
 console.log(bad ? `smoke-precise: ${bad} failure(s)` : `smoke-precise: all ${res.length} passed`);
 process.exit(bad ? 1 : 0);

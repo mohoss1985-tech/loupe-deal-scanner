@@ -2,6 +2,7 @@
 // Verdict first, detail one drag away (DESIGN_SPEC §4.3, §4.4). Emits bubbling 'loupe:*' events for main.js.
 import { esc, fmt, clamp } from '../lib/util.js';
 import { FEES } from '../lib/deal.js';
+import { watchReference, wrYears } from '../lib/watchref.js';
 import { uiIcon, uiMoney, stampHtml, verdictLine, rangeText, CHECK_META, VERDICT_META } from './hud.js';
 
 const SHEET_SNAPS = { peek: 0.30, half: 0.60, full: 0.92 };
@@ -48,11 +49,12 @@ export function basisLineHtml(a) {
     const g = a.grade_prices?.price_grade || a.grade_prices?.grade || a.catalogue?.grade;
     text = `Numista price guide${g ? `, grade ${String(g).toUpperCase()}` : ''}`;
   } else if (pb === 'asking_listings') { tone = 'ok'; icon = 'circle-check'; text = `From ${a.comps?.n ?? 'live'} eBay asking prices, lowered 15 %`; }
+  else if (pb === 'none' && a.market?.status === 'few') { tone = 'mute'; icon = 'circle-help'; text = 'Too few matching prices for a range'; }
   else if (pb === 'none') { tone = 'mute'; icon = 'circle-help'; text = 'No price found yet'; }
   else if (pb === 'sold_listings') { tone = 'ok'; icon = 'circle-check'; text = `From ${a.sources?.length || 'live'} web source${a.sources?.length === 1 ? '' : 's'}`; }
   else if (pb === 'model_estimate') text = 'Model estimate, no live prices';
-  else if (pb === 'market_sold') { tone = 'ok'; icon = 'circle-check'; text = `From ${a.market?.n ?? ''} sold results on the web`; }
-  else if (pb === 'market_asking') { tone = 'ok'; icon = 'circle-check'; text = `From ${a.market?.n ?? ''} web prices (asking), lowered 15 %`; }
+  else if (pb === 'market_sold') { tone = 'ok'; icon = 'circle-check'; text = `From ${a.market?.n ?? ''} dated sales of this watch`; }
+  else if (pb === 'market_asking') { tone = 'ok'; icon = 'circle-check'; text = `From ${a.market?.n ?? ''} listings (asking), lowered 15 %`; }
   else if (pb === 'market_guide') { tone = 'ok'; icon = 'circle-check'; text = 'From a web price guide, not sales'; }
   if (!text) return '';
   return `<p class="basisline ${tone}">${uiIcon(icon, 'b')}<span>${esc(text)}</span></p>`;
@@ -116,14 +118,30 @@ function sheetExt(url, label, cls = '') {
   return `<a href="${esc(url)}" target="_blank" rel="noopener"${cls ? ` class="${cls}"` : ''}>${esc(label)}${uiIcon('external')}</a>`;
 }
 
+function sheetSourceRow(s, full = false) {
+  const sim = s.match === 'similar' ? ' · same caliber, other reference' : '';
+  const house = String(s.title || '').match(/^Sold at (.+)/)?.[1]; // auction lots: the day and the house, then the site that lists them
+  const where = house ? `${s.date ? s.date + ' · ' : ''}${house} (${s.site})` : `${s.site || s.title}${s.date ? ` · ${s.date}` : ''}`;
+  return `<li><a href="${esc(s.url)}" target="_blank" rel="noopener"><b class="num">${esc(uiMoney(s.price, s.currency))}</b><span class="ps-kind ${esc(s.kind)}">${esc(SHEET_KIND_WORD[s.kind] || s.kind)}</span><span class="ps-site">${esc(where)}${full ? `<small>${esc((s.title || '') + sim + (s.used === false ? ' · not in the range' : ''))}</small>` : esc(sim)}</span>${uiIcon('external')}</a></li>`;
+}
+
+const SHEET_LEFT_OUT = { other_model: 'other watches', other_caliber: 'other calibers', other_era: 'other periods', other_item: 'clocks', part: 'parts', duplicate: 'duplicates', outlier: 'far-off prices', open_bid: 'open bids', estimate: 'estimates', old_sale: 'old sales', forum: 'forum posts', copy: 'copies', guide: 'price guides', summary: 'overview pages', currency: 'other currencies' };
+/** v2.6 "29 used, 24 left out (other watches, parts)". Shipping costs, discounts and the like are not listings: not counted. */
+export function marketCountText(m) {
+  if (!m?.rejected_reasons) return '';
+  const left = Object.entries(m.rejected_reasons).filter(([k]) => SHEET_LEFT_OUT[k]).sort((a, b) => b[1] - a[1]);
+  const n = left.reduce((x, [, c]) => x + c, 0);
+  return `${m.n ? `${m.n} used` : 'None used'}${n ? `, ${n} left out (${left.slice(0, 3).map(([k]) => SHEET_LEFT_OUT[k]).join(', ')})` : ''}`;
+}
+
 /** One short line naming the price basis, used in "How we got" (deal math) and the share text. */
 export function priceSourceLabel(a) {
   const pb = a?.price_basis, m = a?.market;
   if (pb === 'catalogue') return `Numista catalogue guide, grade ${String(a.grade_prices?.price_grade || a.grade_prices?.grade || a.catalogue?.grade || '').toUpperCase() || '—'}`;
   if (pb === 'face_value') return 'Face value (legal tender)';
   if (pb === 'asking_listings') return `${a.comps?.n ?? ''} eBay asking prices, lowered 15 %`;
-  if (pb === 'market_sold') return `${m?.n} sold results found on the web (median)`;
-  if (pb === 'market_asking') return `${m?.n} web prices incl. asking, lowered 15 %`;
+  if (pb === 'market_sold') return `${m?.n} dated sales found on the web (median)`;
+  if (pb === 'market_asking') return `${m?.n} asking prices found on the web, lowered 15 %`;
   if (pb === 'market_guide') return 'Web price guide (not sales)';
   if (pb === 'sold_listings') return 'Live web sources';
   return 'Model estimate';
@@ -143,19 +161,74 @@ export function priceSourceHtml(a) {
   if (pb === 'asking_listings' && a.comps?.source?.url) {
     return `<div class="psrc"><p><span class="ps-k">Source</span>${sheetExt(a.comps.source.url, `eBay · ${a.comps.n} live listings`)}</p><p class="ps-meta">Asking prices, not sold · ${when}</p></div>`;
   }
-  if (m && m.status === 'ok' && m.sources?.length) {
-    const top = m.sources.slice(0, 3);
-    return `<div class="psrc" data-src="market"><p><span class="ps-k">Source</span><span>${esc(m.basis_label || 'web prices')}</span></p>
-      <ul class="ps-list">${top.map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener"><b class="num">${esc(uiMoney(s.price, s.currency))}</b><span class="ps-kind ${esc(s.kind)}">${esc(SHEET_KIND_WORD[s.kind] || s.kind)}</span><span class="ps-site">${esc(s.site || s.title)}${s.date ? ` · ${esc(s.date)}` : ''}</span>${uiIcon('external')}</a></li>`).join('')}</ul>
-      <p class="ps-meta">${m.sources.length > 3 ? `<button type="button" class="ps-all" data-act="allsources">See all ${m.sources.length} sources</button> · ` : ''}${m.fx_note ? `${esc(m.fx_note)} · ` : ''}${when}</p></div>`;
+  if (m && (m.status === 'ok' || m.status === 'few') && m.sources?.length) {
+    const few = m.status === 'few';
+    const links = few ? (m.search_links || []).slice(0, 3) : [];
+    return `<div class="psrc" data-src="${few ? 'market-few' : 'market'}"><p><span class="ps-k">Source</span><span>${esc(few ? `${m.found ?? m.sources.length} matching price${(m.found ?? m.sources.length) === 1 ? '' : 's'}, no range` : m.basis_label || 'web prices')}</span></p>
+      ${few && m.message ? `<p class="ps-meta">${esc(m.message)}</p>` : ''}
+      <ul class="ps-list">${m.sources.slice(0, 3).map((s) => sheetSourceRow(s)).join('')}</ul>
+      ${links.length ? `<p class="ps-search">Check it yourself: ${links.map((l) => sheetExt(l.url, l.site === 'eBay' ? 'eBay sold' : l.site)).join(' ')}</p>` : ''}
+      <p class="ps-meta">${m.sources.length > 3 ? `<button type="button" class="ps-all" data-act="allsources">See all ${m.sources.length} sources</button> · ` : ''}${marketCountText(m) ? `${esc(marketCountText(m))} · ` : ''}${m.fx_note ? `${esc(m.fx_note)} · ` : ''}${when}</p></div>`;
   }
   if (m && m.status !== 'ok') {
     const links = (m.search_links || []).slice(0, 3);
     return `<div class="psrc none" data-src="market-none"><p><span class="ps-k">Source</span><span>No live prices found</span></p>
+      ${m.reason && m.reason !== 'none' && m.message ? `<p class="ps-meta">${esc(m.message)}</p>` : ''}
       ${links.length ? `<p class="ps-search">Check it yourself: ${links.map((l) => sheetExt(l.url, l.site === 'eBay' ? 'eBay sold' : l.site)).join(' ')}</p>` : ''}
       <p class="ps-meta">${when}</p></div>`;
   }
   return '';
+}
+
+const sheetNum = (n) => Number(n).toLocaleString('en', { maximumFractionDigits: 2 });
+
+/** v2.6 what the metal is worth: a floor, not a price. Weight and fineness from Numista, spot price with its day. */
+export function meltHtml(a) {
+  const x = a?.melt;
+  if (!x?.value) return '';
+  const over = a.value_mid != null && a.currency === x.currency && x.value > a.value_mid;
+  return `<div class="face-value melt">
+    <p class="fv-n">${esc(x.metal[0].toUpperCase() + x.metal.slice(1))} value: ${esc(x.value < 100 ? new Intl.NumberFormat(undefined, { style: 'currency', currency: x.currency }).format(x.value) : uiMoney(x.value, x.currency))}</p>
+    <p class="fv-s">${over ? 'Higher than the catalogue price today, so treat it as the floor.' : 'What the metal alone is worth today: a floor, not a sale price.'}</p>
+    <p class="fv-s">${esc(`${sheetNum(x.weight)} g × ${sheetNum(x.fineness * 1000)}/1000 = ${sheetNum(x.fine_grams)} g fine, at $${sheetNum(x.spot.usd_oz)} per ounce`)} · ${sheetExt(x.source.url, x.source.name)} ${esc(sheetDay(x.spot.at))}, ${esc(x.fx.source)}</p>
+  </div>`;
+}
+
+/** v2.6 catalogue facts that help to check the piece in the hand: weight, size, metal, when it left circulation. */
+export function coinFactsHtml(cat) {
+  const mints = cat.mint_status === 'unread' && cat.mints?.length > 1;
+  const row = (k, v) => (v ? `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>` : '');
+  const rows = [
+    row('Weight', cat.weight ? `${sheetNum(cat.weight)} g` : ''),
+    row('Diameter', cat.size ? `${sheetNum(cat.size)} mm${cat.thickness ? `, ${sheetNum(cat.thickness)} mm thick` : ''}` : ''),
+    row('Metal', cat.composition),
+    mints ? row('Mint', `${cat.mints.join(', ')}: look for the small letter. Price shown for ${cat.issue?.mint_letter || 'the most common one'}`) : row('Mint', cat.issue?.mint_letter),
+    row('Mintage', cat.issue?.mintage && !mints ? Number(cat.issue.mintage).toLocaleString('en') : ''),
+    row('Legal tender', cat.demonetized ? `No${cat.demonetized_on ? `, ended ${cat.demonetized_on}` : ''}` : ''),
+    row('Made', cat.min_year ? (cat.max_year && cat.max_year !== cat.min_year ? `${cat.min_year} to ${cat.max_year}` : String(cat.min_year)) : ''),
+    row('Series', cat.series), row('Engraver', cat.engravers?.join(', ')), row('Catalogue no.', cat.references?.join(', ')),
+  ].join('');
+  return rows ? `<dl class="facts coin-facts">${rows}</dl>` : '';
+}
+
+/** v2.6 sourced facts about the maker, the movement and the reference. Works for every engine and for saved pieces. */
+export function watchRefHtml(a) {
+  if (!a || a.category !== 'watch') return '';
+  const c = a.clues || {};
+  const w = watchReference({ brand: c.maker || a.maker_or_issuer, model: c.watch_model, name: a.name, ref: c.reference || a.reference, caliber: c.caliber, era: c.era || a.year_or_period });
+  if (!w) return '';
+  const src = (s) => `<a class="wr-src" href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.name)}${uiIcon('external')}</a>`;
+  const list = (title, xs) => (xs.length ? `<h4>${title}</h4><ul class="wr-list">${xs.map((x) => `<li>${esc(x.text)} ${src(x.src)}</li>`).join('')}</ul>` : '');
+  const row = (k, v) => (v ? `<dt>${k}</dt><dd>${esc(v)}</dd>` : '');
+  const k = w.caliber, f = w.reference;
+  const beat = k?.vph ? (k.type === 'quartz' ? `${k.vph.toLocaleString('en')} Hz` : `${k.vph.toLocaleString('en')} beats per hour`) : '';
+  return `<section class="sec watchref" aria-labelledby="sh-wr"><h3 id="sh-wr">What is known about this watch</h3>
+    ${w.conflicts.length ? `<ul class="wr-list wr-warn">${w.conflicts.map((x) => `<li>${uiIcon('triangle-alert', 'b')}<span>${esc(x.text)} ${src(x.src)}</span></li>`).join('')}</ul>` : ''}
+    ${f ? `<h4>Reference ${esc(f.ref)}</h4><p>${esc(`${f.name}, caliber ${f.caliber}, ${f.years[1] ? `${f.years[0]} to ${f.years[1]}` : f.years[0]}. ${f.text}`)} ${src(f.src)}</p>` : ''}
+    ${k ? `<h4>Movement: ${esc(k.maker)} ${esc(k.caliber)}</h4><dl class="facts">${row('Winding', k.type)}${row('Jewels', k.jewels)}${row('Speed', beat)}${row('Runs for', k.reserve_h ? `about ${k.reserve_h} hours` : '')}${row('Diameter', k.diameter_mm ? `${k.diameter_mm} mm` : '')}${row('Made', wrYears(k.years))}</dl>
+      <p>${esc(k.note)} ${src(k.src)}</p>` : ''}
+    ${list('Look out for', w.flags)}${list('How to date it', w.dating)}${list(w.brand ? `About ${esc(w.brand.name)} (${esc(w.brand.country)})` : 'About', w.facts)}
+    <p class="ps-meta">Pages read ${esc(w.checked)}. Compare with the watch in your hand.</p></section>`;
 }
 
 /** Precise engine block: face value, Numista prices by grade, eBay listings or the "coming soon" note. Empty for other engines. */
@@ -166,14 +239,15 @@ export function preciseHtml(a) {
   const rf = readFieldsHtml(a);
   if (rf) out.push(rf);
   if (cat) {
-    const issue = cat.issue;
-    const meta = [cat.issuer, issue?.year, issue?.mintage ? `mintage ${Number(issue.mintage).toLocaleString('en')}` : '', cat.composition].filter(Boolean);
+    const issue = cat.issue, mintUnread = cat.mint_status === 'unread';
+    const meta = [cat.issuer, issue?.year, issue?.mint_letter && !mintUnread ? `mint ${issue.mint_letter}` : '', issue?.mintage && !mintUnread ? `mintage ${Number(issue.mintage).toLocaleString('en')}` : '', cat.composition].filter(Boolean);
     out.push(`<div class="cat-id">
       ${cat.obverse_thumbnail ? `<img src="${esc(cat.obverse_thumbnail)}" alt="Catalogue picture, obverse" width="64" height="64" loading="lazy" referrerpolicy="no-referrer">` : ''}
       ${cat.reverse_thumbnail ? `<img src="${esc(cat.reverse_thumbnail)}" alt="Catalogue picture, reverse" width="64" height="64" loading="lazy" referrerpolicy="no-referrer">` : ''}
       <p>${cat.exact ? `<span class="cat-exact">${uiIcon('check', 'b')}Exact match${issue?.year ? `, ${esc(issue.year)} issue` : ''}</span>` : ''}<b>${esc(cat.title)}</b>${meta.map((m) => `<small>${esc(m)}</small>`).join('')}${cat.exact && cat.why ? `<small>Told apart by: ${esc(cat.why)}</small>` : ''}</p>
     </div>`);
   }
+  if (a.melt?.value) out.push(meltHtml(a));
   if (a.face_value && a.face_value.value != null) {
     const fv = uiMoney(a.face_value.value, a.face_value.currency || a.currency);
     out.push(`<div class="face-value${a.price_basis === 'face_value' ? ' rules' : ''}">
@@ -190,6 +264,7 @@ export function preciseHtml(a) {
         return `<tr${on ? ' class="on" aria-current="true"' : ''}><th scope="row"><abbr title="${esc(SHEET_GRADE_NAME[p.grade] || p.grade)}">${esc(p.grade.toUpperCase())}</abbr><span class="gname">${esc(SHEET_GRADE_NAME[p.grade] || '')}</span>${on ? '<span class="yours">Your piece</span>' : ''}</th><td>${esc(uiMoney(p.price, gp.currency))}</td></tr>`;
       }).join('')}</tbody></table>`);
   } else if (cat) out.push('<p class="muted">Numista has no prices for this issue yet.</p>');
+  if (cat) out.push(coinFactsHtml(cat));
   if (comps) {
     out.push(`<div class="comps-box"><h4>Live listings <span>asking prices, not sold</span></h4>
       <p class="comps-sum num">${esc(comps.n)} listings${comps.median != null ? ` · median ${esc(uiMoney(comps.median, comps.currency))} · ${esc(uiMoney(comps.low, comps.currency))}–${esc(uiMoney(comps.high, comps.currency))}` : ''}</p>
@@ -206,7 +281,7 @@ export function preciseHtml(a) {
 export function sourcesListHtml(a) {
   const m = a?.market;
   if (m) {
-    const rows = (m.sources || []).map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener"><b class="num">${esc(uiMoney(s.price, s.currency))}</b><span class="ps-kind ${esc(s.kind)}">${esc(SHEET_KIND_WORD[s.kind] || s.kind)}</span><span class="ps-site">${esc(s.site)}${s.date ? ` · ${esc(s.date)}` : ''}<small>${esc(s.title)}</small></span>${uiIcon('external')}</a></li>`).join('');
+    const rows = (m.sources || []).map((s) => sheetSourceRow(s, true)).join('');
     const extra = (a.sources || []).filter((s) => !(m.sources || []).some((x) => x.url === s.url));
     return `${rows ? `<ul class="ps-list full">${rows}</ul>` : '<p class="muted">No live prices found for this model.</p>'}
       ${extra.length ? `<ul class="src">${extra.map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title || s.url)}</a></li>`).join('')}</ul>` : ''}
@@ -334,6 +409,7 @@ export function createSheet(rootEl) {
       ${notice}
     </section>
     ${preciseHtml(a)}
+    ${watchRefHtml(a)}
     ${checks.length ? `<section class="sec" aria-labelledby="sh-orig"><h3 id="sh-orig">Originality${a.original_pct != null ? ` · ${a.original_pct} %` : ''}</h3>
       <ol class="checks">${checks.map((k, i) => {
         const m = CHECK_META[k.status] || CHECK_META.unknown;

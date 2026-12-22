@@ -17,6 +17,8 @@ async function prCall(path, init = {}) {
   if (r.ok) return r.json || {};
   const code = r.json?.error;
   if (r.status === 501 && code === 'not_configured') return { not_configured: true, message: r.json?.message };
+  // v2.6: the month's free catalogue calls are used up. Not an error: the photo reading stays, only the price is missing.
+  if (code === 'catalogue_quota') return { quota: true, message: r.json?.message };
   if (r.status === 429 || code === 'rate_limited') {
     const s = Number(r.headers?.get?.('retry-after')) || 60;
     throw new LoupeError('rate_limited', r.json?.message || `Free limit reached. Try again in ${s} s.`, s);
@@ -129,6 +131,7 @@ export function createPreciseEngine(settings = {}) {
 
       // 2. candidates: real catalogue entries only, filtered by every clue (country, year, metal, outline, size).
       // Exactly one fits -> exact match, no picker. Still ambiguous -> the picker, whose main action is "Flip the coin".
+      let quotaMsg = '';
       let chosen = null, candidates = [], hidden = false, exact = false, why = '', candParams = null;
       for (let round = 0; round < 3 && (category === 'coin' || category === 'banknote') && (clues.search_query || clues.denomination); round++) {
         hidden = clues.denomination_visible === false;
@@ -140,6 +143,7 @@ export function createPreciseEngine(settings = {}) {
         };
         const cr = await prCall('/candidates?' + prQs(candParams), { signal });
         check();
+        if (cr?.quota) quotaMsg = cr.message;
         candidates = cr?.candidates || [];
         exact = !!cr?.exact && candidates.length > 0;
         why = cr?.why || '';
@@ -176,7 +180,7 @@ export function createPreciseEngine(settings = {}) {
         maker_or_issuer: chosen?.issuer || clues.issuer_or_maker || null,
         origin: chosen?.issuer || clues.country || null,
         year_or_period: year || (chosen?.min_year ? `${chosen.min_year}–${chosen.max_year ?? ''}` : clues.era || null),
-        reference: clues.reference || clues.model || null,
+        reference: clues.reference || (category === 'watch' ? null : clues.model) || null, // a model name is not a reference number
         confidence: chosen ? 'high' : (clues.confidence || 'low'),
         confidence_pct: chosen ? Math.max(exact ? 95 : 85, +clues.confidence_pct || 0) : (clues.confidence_pct ?? null),
         item_box: clues.item_box,
@@ -202,9 +206,10 @@ export function createPreciseEngine(settings = {}) {
       const fromSet = /\b(bu|b\.u\.|proof|set|coffret|fdc|uncirculated|unc|mint set)\b/i.test(opts.notes || '');
       const priceOf = async (cand, yr) => {
         if (!cand) return null;
-        const p = await prCall('/prices?' + prQs({ type: cand.id, year: yr, currency, set: fromSet ? 1 : '' }), { signal });
+        const p = await prCall('/prices?' + prQs({ type: cand.id, year: yr, currency, set: fromSet ? 1 : '', mint: clues.mint_mark }), { signal });
         check();
-        if (!p) return null;
+        if (p?.quota) quotaMsg = p.message;
+        if (!p || p.quota) return null;
         return { pr: p, v: valueFromGrades(p.prices, grade, p.face, p.currency, { set_issue: !!p.issue?.set, from_set: fromSet }), cand, yr };
       };
       const findExact = async (yr) => {
@@ -265,6 +270,11 @@ export function createPreciseEngine(settings = {}) {
         } else if (withheld) {
           summary = `The date reads ${yearInfo.options.join(' or ')}, and the value depends on it. Tap the year stamped on the coin to get the price.`;
         } else summary = 'Found in the catalogue, but Numista has no price for this issue yet.';
+        if (pr.melt?.value) {
+          const mv = prMoney(pr.melt.value, pr.melt.currency);
+          if (mid == null && !withheld) summary += ` Its ${pr.melt.metal} alone is worth ${mv} today.`;
+          else if (mid != null && pr.melt.value > mid) summary += ` Its ${pr.melt.metal} alone is worth ${mv} today, more than the catalogue price: don't sell it below that.`;
+        }
         if (yearCheck?.same && mid != null) summary += ` Same value for ${yearInfo.options.join(' and ')}, so the unsure year doesn't change the price.`;
       }
       if (mid == null && liveComps && liveComps.n >= 5) {
@@ -279,20 +289,24 @@ export function createPreciseEngine(settings = {}) {
       const mk = market && market.status === 'ok' && market.mid != null ? market : null;
       let usedCur = pr?.currency || currency;
       if (mid == null && mk && (currency === 'EUR' || !liveComps)) {
-        const f = mk.basis === 'sold' || mk.basis === 'guide' ? 1 : PRECISE_ASK_DISCOUNT;
+        const f = mk.basis === 'sold' ? 1 : PRECISE_ASK_DISCOUNT;
         low = Math.round(mk.low * f); mid = Math.round(mk.mid * f); high = Math.round(mk.high * f);
         usedCur = mk.currency || 'EUR';
-        basis = mk.basis === 'sold' ? 'market_sold' : mk.basis === 'guide' ? 'market_guide' : 'market_asking';
-        const sites = [...new Set(mk.sources.slice(0, 6).map((x) => x.site).filter(Boolean))].slice(0, 3).join(', ');
+        basis = mk.basis === 'sold' ? 'market_sold' : 'market_asking';
+        const sites = [...new Set(mk.sources.filter((x) => x.used !== false).map((x) => x.site).filter(Boolean))].slice(0, 3).join(', ');
         summary = basis === 'market_sold'
-          ? `Based on ${mk.n} sold results found on the web${sites ? ` (${sites})` : ''}. Each price links to its page.`
-          : basis === 'market_guide' ? `Based on a web price guide${sites ? ` (${sites})` : ''}, not on sales.`
-          : `Based on ${mk.n} web prices${sites ? ` (${sites})` : ''}, mostly asking prices, lowered ${Math.round((1 - PRECISE_ASK_DISCOUNT) * 100)} % for what usually sells.`;
+          ? `Based on ${mk.n} dated sales of this watch found on the web${sites ? ` (${sites})` : ''}. Each price links to its page.`
+          : `Based on ${mk.n} listings of this watch${sites ? ` (${sites})` : ''}. These are asking prices, lowered ${Math.round((1 - PRECISE_ASK_DISCOUNT) * 100)} % for what usually sells.`;
       }
       if (mk) for (const x of mk.sources.slice(0, 8)) sources.push({ title: `${x.site}: ${prMoney(x.price, x.currency)} ${x.kind}${x.date ? ', ' + x.date : ''}`, url: x.url });
       if (liveComps) sources.push({ title: `eBay live listings (${liveComps.n})`, url: liveComps.source?.url });
       if (mid == null && !summary && market && market.status !== 'ok') {
-        summary = 'No live prices found for this model on the web. Use the Chrono24 and eBay sold searches below to check it yourself.';
+        summary = market.message || 'No live prices found for this model on the web. Use the Chrono24 and eBay sold searches below to check it yourself.';
+      }
+      if (mid == null && !summary && quotaMsg) {
+        summary = `${quotaMsg} What the photo shows is below.`;
+        const nq = [clues.denomination, clues.country, year].filter(Boolean).join(' ');
+        if (nq) sources.push({ title: `Search Numista yourself: ${nq}`, url: `https://en.numista.com/catalogue/index.php?r=${encodeURIComponent(nq)}` });
       }
       if (mid == null && !summary) {
         summary = category === 'watch' || category === 'other'
@@ -342,14 +356,17 @@ export function createPreciseEngine(settings = {}) {
         country: { value: clues.country || null, status: 'read' },
         denomination: { value: chosen ? chosen.title : clues.denomination || null, status: chosen ? (exact ? 'matched' : 'picked') : 'read' },
       } : null; // 'catalogue' | 'face_value' | 'asking_listings' | 'market_sold' | 'market_asking' | 'market_guide' | 'none'
-      a.market = market && !market.not_configured && (market.status === 'ok' || market.status === 'none') ? market : null;
+      a.market = market && !market.not_configured && ['ok', 'few', 'none'].includes(market.status) ? market : null;
       a.face_value = face && face.applies ? { value: face.value, currency: face.currency, text: face.text } : null;
-      a.catalogue = pr ? { ...pr.type, issue: yUnsure ? null : pr.issue, checked_at: pr.checked_at, grade, exact, why } : null; // no issue year while the year is unsure
+      a.catalogue = pr ? { ...pr.type, issue: yUnsure ? null : pr.issue, checked_at: pr.checked_at, grade, exact, why, mint_status: pr.mint_status || null, mints: pr.mints || [] } : null; // no issue year while the year is unsure
+      a.melt = pr?.melt || null;
+      a.quota_out = !!quotaMsg;
       a.match_exact = !!(chosen && exact);
       a.grade_prices = pr ? { currency: pr.currency, prices: pr.prices, grade, price_grade: P?.v?.price_grade || null, set_issue: !!pr.issue?.set } : null;
       a.comps = liveComps;
       a.comps_status = comps?.not_configured ? 'not_configured' : (liveComps ? 'ok' : 'none');
-      a.clues = { country: clues.country || null, denomination: clues.denomination || null, year: clues.year || null, legend: clues.legend || null, metal: clues.metal || null, edge: clues.edge || null, model: idr?.model || null };
+      a.clues = { country: clues.country || null, denomination: clues.denomination || null, year: clues.year || null, legend: clues.legend || null, metal: clues.metal || null, edge: clues.edge || null, mint_mark: clues.mint_mark || null,
+        maker: clues.issuer_or_maker || null, watch_model: clues.model || null, reference: clues.reference || null, caliber: clues.caliber || null, era: clues.era || null, model: idr?.model || null };
       onStage('resale', stagePartial(a, 'resale'));
       return a;
     },

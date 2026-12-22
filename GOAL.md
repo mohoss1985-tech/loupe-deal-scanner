@@ -45,3 +45,19 @@ Source: Claude artifact https://claude.ai/artifact/PpFNnFhDxGusSK2VRq4ZXR (singl
 - 8 GB Mac: max 2 agents at once. Plain HTML/CSS/JS, no heavy build tools (a tiny Node or Python script to bundle is fine).
 - Never commit keys. No private data. Estimates are not certified appraisals (keep the disclaimer).
 - UI work goes through the `designer` agent with Juice for inspiration, and the `ai-for-pm-course` skill frames decisions.
+
+## v2.6.0: better data for watches and coins
+
+**Goal:** a scan of a watch or coin gives more useful, correct and sourced information than v2.5.0, at no cost.
+
+**Done means**
+- [x] Watch prices count only the scanned watch. Evidence: Seiko 7009 and Omega 165.002 regression tests in `tools/check.mjs`
+- [x] No range from too few prices (3 dated sales or 5 asking prices); listings are shown one by one instead
+- [x] Used and left-out prices are shown. Evidence: `screenshots/v26/seiko-peek.png`
+- [x] Sourced facts about makers, movements and references: 31 makers, 62 movements, 3 references, every line with a page. Evidence: `src/lib/watchref.js`, `screenshots/v26/seiko-known.png`
+- [x] Silver and gold coins show a metal value with source and day. Evidence: `screenshots/v26/coin-5f-facts.png`
+- [x] The mint letter picks the issue; weight, size, mintage and end of legal tender are shown. Evidence: `screenshots/v26/coin-5dm-facts.png`
+- [x] Monthly counters for Numista and Tavily, with a clear message when used up. Evidence: 5 tests in `tools/check.mjs`
+- [x] Every v2.5 rule still holds (year confirmation, face value, own currency, no "0 $"): the v2.5 tests pass unchanged
+- [x] 3 watches and 3 coins run through the new code, before and after: see the delivery card
+- [ ] Worker deployed, merged and released (owner's step)

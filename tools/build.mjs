@@ -48,7 +48,7 @@ if (existsSync(DEMO_DIR)) {
 
 // ---- 2. JS bundle ---------------------------------------------------------------
 const ORDER = [
-  'lib/util.js', 'lib/schema.js', 'lib/deal.js', 'lib/prompts.js', 'lib/settings.js', 'lib/stats.js', 'lib/run.js', 'lib/numis.js',
+  'lib/util.js', 'lib/schema.js', 'lib/deal.js', 'lib/prompts.js', 'lib/settings.js', 'lib/stats.js', 'lib/run.js', 'lib/numis.js', 'lib/watchref.js',
   'assets/demo/images.js',
   'engine/demo.js', 'engine/claude.js', 'engine/gemini.js', 'engine/openrouter.js', 'engine/precise.js', 'engine/index.js',
   'store.js', 'ui/camera.js', 'ui/overlay.js', 'ui/hud.js', 'ui/confirm.js', 'ui/sheet.js', 'ui/settings.js', 'ui/collection.js',

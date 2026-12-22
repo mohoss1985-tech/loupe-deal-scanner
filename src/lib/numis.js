@@ -382,3 +382,34 @@ export function yearOnlyInSets(issues, year) {
   return ofYear.length > 0 && ofYear.every(isSetIssue);
 }
 
+
+// ---- v2.6 metal value ----
+export const TROY_OUNCE_G = 31.1034768;
+/** "Silver (.835)" + 12 g -> {metal:'silver', symbol:'XAG', fineness:.835, fine_grams:10.02}. Null when the catalogue text
+ *  gives no fineness, or when the coin is plated, clad or bimetallic (then weight x fineness would be wrong). */
+export function metalContent(composition, weight) {
+  const t = String(composition || ''), w = Number(weight);
+  if (!(w > 0) || /plat(?:ed|ing)|clad|gilt|gilded|bimetal|cent(?:er|re)|ring|core|nordic/i.test(t)) return null;
+  const m = t.match(/^\s*(silver|gold|platinum)\s*\(?\s*(?:0?\.(\d{3,4})|(\d{3})(?:\s*‰|\/1000))/i);
+  if (!m) return null;
+  const metal = m[1].toLowerCase(), fineness = Number('0.' + (m[2] || m[3]));
+  return { metal, symbol: { silver: 'XAG', gold: 'XAU', platinum: 'XPT' }[metal], fineness, fine_grams: Math.round(w * fineness * 1000) / 1000 };
+}
+/** Fine grams x spot (USD per troy ounce) x rate (currency per USD) -> money, 2 decimals. */
+export function metalValue(fineGrams, spotUsdOz, perUsd) {
+  const v = (Number(fineGrams) / TROY_OUNCE_G) * Number(spotUsdOz) * Number(perUsd);
+  return Number.isFinite(v) && v > 0 ? Math.round(v * 100) / 100 : null;
+}
+/** Which issue of that year? A read mint letter decides; several mints and no letter -> the largest mintage, flagged. */
+export function pickIssue(issues, year, mint = '', fromSet = false) {
+  const y = (issues || []).filter((i) => String(i.year) === String(year));
+  const pool = y.filter((i) => !!i.set === !!fromSet);
+  const list = pool.length ? pool : y;
+  if (!list.length) return { issue: null, mint_status: 'none', mints: [] };
+  const mints = [...new Set(list.map((i) => i.mint_letter).filter(Boolean))];
+  const want = String(mint || '').trim().toUpperCase();
+  const hit = want && list.find((i) => String(i.mint_letter || '').toUpperCase() === want);
+  if (hit) return { issue: hit, mint_status: 'read', mints };
+  if (mints.length < 2) return { issue: list[0], mint_status: mints.length ? 'only' : 'none', mints };
+  return { issue: [...list].sort((a, b) => (b.mintage || 0) - (a.mintage || 0))[0], mint_status: 'unread', mints };
+}
