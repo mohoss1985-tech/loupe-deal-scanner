@@ -3,6 +3,8 @@
 // Numista grade scale (verified live 2026-12-21 on /v3/types/{id}/issues/{issue}/prices): g vg f vf xf au unc.
 
 export const NUMISTA_GRADES = ['g', 'vg', 'f', 'vf', 'xf', 'au', 'unc'];
+/** Grades of a coin that has been in circulation (wear on the high points). */
+export const CIRCULATED_GRADES = ['g', 'vg', 'f', 'vf', 'xf'];
 export const NUMISTA_GRADE_LABEL = {
   g: 'Good (G)', vg: 'Very Good (VG)', f: 'Fine (F)', vf: 'Very Fine (VF)',
   xf: 'Extremely Fine (XF)', au: 'About Uncirculated (AU)', unc: 'Uncirculated (UNC)',
@@ -91,14 +93,33 @@ function nmPriceNear(map, g) {
   return null;
 }
 
+/** Nearest price within an allowed set of grades only. -> {price, grade} | null */
+function nmNearIn(map, g, allowed) {
+  const i = nmGradeIdx(g);
+  if (i < 0) return null;
+  for (let d = 0; d < NUMISTA_GRADES.length; d++) {
+    for (const gg of [NUMISTA_GRADES[i - d], NUMISTA_GRADES[i + d]]) {
+      if (gg && allowed.includes(gg) && map[gg] != null) return { price: map[gg], grade: gg };
+    }
+  }
+  return null;
+}
+
+/** Numista says a circulated everyday coin is a scarce date only when F/VF prices are at least this many times face. */
+export const SCARCE_FACTOR = 3;
+
 /**
  * Value from Numista grade prices + the face-value rule.
  * prices: [{grade, price}] in `currency`; grade: Numista code or null (null -> 'vf', the usual flea-market grade);
- * face: faceValueInfo(type). Rule: an everyday circulation coin is worth its face value unless Numista's price for
- * the grade is higher. Face value is only compared when it is in the same currency as the prices.
- * -> {low, mid, high, grade, basis:'numista'|'face_value'|null, face_only:boolean}
+ * face: faceValueInfo(type). opts: {set_issue: the priced issue is a BU/Proof set issue, from_set: the user says the piece
+ * comes from a set or is uncirculated}.
+ * v2.5 rule: an everyday circulation coin in a CIRCULATED grade (G..XF) is worth its face value, whatever the type or map,
+ * unless Numista's circulated (F/VF) prices are clearly above face (>= 3x: a scarce date). Prices of higher grades
+ * (AU/UNC) and of BU/Proof set issues are never used for a circulated coin. Face value is only compared in the same
+ * currency as the prices (the Worker fetches prices in the coin's own currency).
+ * -> {low, mid, high, grade, price_grade, basis:'numista'|'face_value'|null, face_only, scarce}
  */
-export function valueFromGrades(prices, grade, face = null, currency = null) {
+export function valueFromGrades(prices, grade, face = null, currency = null, opts = {}) {
   const map = {};
   for (const p of Array.isArray(prices) ? prices : []) {
     const v = Number(p?.price);
@@ -106,11 +127,29 @@ export function valueFromGrades(prices, grade, face = null, currency = null) {
   }
   const g = NUMISTA_GRADES.includes(grade) ? grade : 'vf';
   const i = nmGradeIdx(g);
-  let mid = nmPriceNear(map, g);
-  let low = i > 0 ? nmPriceNear(map, NUMISTA_GRADES[i - 1]) : mid;
-  let high = i < NUMISTA_GRADES.length - 1 ? nmPriceNear(map, NUMISTA_GRADES[i + 1]) : mid;
+  const r2 = (x) => Math.round(x * 100) / 100;
   const faceOk = face?.applies && face.value != null && (!currency || !face.currency || face.currency === currency);
-  if (mid == null && !faceOk) return { low: null, mid: null, high: null, grade: g, basis: null, face_only: false };
+  const circulated = CIRCULATED_GRADES.includes(g) && !opts.from_set;
+  if (faceOk && circulated) {
+    const fv = face.value;
+    const usable = opts.set_issue ? [] : CIRCULATED_GRADES; // set prices never price a circulated coin
+    const near = nmNearIn(map, g, usable);
+    const fvf = ['f', 'vf'].map((k) => (usable.includes(k) ? map[k] : null)).filter((x) => x != null);
+    const scarce = !!near && near.price >= SCARCE_FACTOR * fv && (!fvf.length || Math.min(...fvf) >= SCARCE_FACTOR * fv);
+    if (!scarce) return { low: r2(fv), mid: r2(fv), high: r2(fv), grade: g, price_grade: null, basis: 'face_value', face_only: true, scarce: false };
+    const lo = i > 0 ? nmNearIn(map, NUMISTA_GRADES[i - 1], usable) : near;
+    const hi = nmNearIn(map, NUMISTA_GRADES[Math.min(i + 1, 4)], usable);
+    let mid = Math.max(near.price, fv), low = Math.max(lo?.price ?? mid, fv), high = Math.max(hi?.price ?? mid, fv);
+    if (low > mid) low = mid;
+    if (high < mid) high = mid;
+    return { low: r2(low), mid: r2(mid), high: r2(high), grade: g, price_grade: near.grade, basis: 'numista', face_only: false, scarce: true };
+  }
+  const allowed = opts.set_issue && !opts.from_set && CIRCULATED_GRADES.includes(g) ? [] : NUMISTA_GRADES;
+  const near = nmNearIn(map, g, allowed);
+  let mid = near?.price ?? null;
+  let low = i > 0 ? (nmNearIn(map, NUMISTA_GRADES[i - 1], allowed)?.price ?? mid) : mid;
+  let high = i < NUMISTA_GRADES.length - 1 ? (nmNearIn(map, NUMISTA_GRADES[i + 1], allowed)?.price ?? mid) : mid;
+  if (mid == null && !faceOk) return { low: null, mid: null, high: null, grade: g, price_grade: null, basis: null, face_only: false, scarce: false };
   let basis = 'numista';
   if (faceOk) {
     const fv = face.value;
@@ -121,8 +160,7 @@ export function valueFromGrades(prices, grade, face = null, currency = null) {
   }
   if (low > mid) low = mid;
   if (high < mid) high = mid;
-  const r2 = (x) => Math.round(x * 100) / 100;
-  return { low: r2(low), mid: r2(mid), high: r2(high), grade: g, basis, face_only: basis === 'face_value' && low === high };
+  return { low: r2(low), mid: r2(mid), high: r2(high), grade: g, price_grade: basis === 'numista' ? near?.grade ?? null : null, basis, face_only: basis === 'face_value' && low === high, scarce: false };
 }
 
 function nmTokens(s) {
@@ -277,3 +315,70 @@ export function compStats(values) {
   const kept = m0 == null ? [] : v.filter((x) => x >= 0.3 * m0 && x <= 3 * m0);
   return { n: kept.length, low: q(kept, 0.25), median: q(kept, 0.5), high: q(kept, 0.75) };
 }
+
+// ---- v2.5: year reading you can trust, set-only issues, face value for circulated grades ----
+
+/** Digit pairs a worn or small date gets wrong most often. */
+export const YEAR_CONFUSABLE = { 0: '9', 1: '7', 3: '8', 6: '9', 7: '1', 8: '3', 9: '6' };
+
+/** "2008" -> other years one confusable digit away (["2003"]): used when the reader gives no alternatives. */
+export function confusableYears(year, maxYear = new Date().getFullYear() + 1) {
+  const y = String(year ?? '').match(/\d{4}/)?.[0];
+  if (!y) return [];
+  const out = [];
+  for (let i = 2; i < 4; i++) { // the last two digits are the small, worn ones
+    const alt = YEAR_CONFUSABLE[y[i]];
+    const cand = alt ? y.slice(0, i) + alt + y.slice(i + 1) : null;
+    if (cand && +cand <= maxYear) out.push(cand);
+  }
+  return out;
+}
+
+function nmYear(v, maxYear) {
+  const y = String(v ?? '').match(/\b(1[5-9]\d\d|20\d\d)\b/)?.[1];
+  return y && +y <= maxYear ? y : null;
+}
+
+/**
+ * Decide the year from one or more reads of the same photo (full frame, then zoomed crops).
+ * reads: [{year, year_confidence (0-1), year_alternatives: []}], in order of zoom (later = closer look).
+ * -> {year, sure, confidence, options:[...], source:'read'|'none', disagree:boolean}
+ *  sure = the closest read is >= 0.9 confident, NO read lists another possible year, and no other read >= 0.9 says another year.
+ *  When not sure, `year` is the best guess and `options` lists every candidate (best first): the UI must ask.
+ */
+export function resolveYear(reads, { threshold = 0.9, maxYear = new Date().getFullYear() + 1 } = {}) {
+  const rs = (Array.isArray(reads) ? reads : []).filter(Boolean).map((r) => {
+    let c = Number(r.year_confidence);
+    if (!Number.isFinite(c)) c = 0.6; // no confidence given: never "sure"
+    if (c > 1) c /= 100;
+    return { year: nmYear(r.year, maxYear), c: Math.max(0, Math.min(1, c)), alts: (Array.isArray(r.year_alternatives) ? r.year_alternatives : []).map((x) => nmYear(x, maxYear)).filter(Boolean) };
+  }).filter((r) => r.year);
+  if (!rs.length) return { year: null, sure: false, confidence: 0, options: [], source: 'none', disagree: false };
+  const last = rs[rs.length - 1];
+  const disagree = rs.some((r) => r !== last && r.year !== last.year && r.c >= threshold); // a confident other read
+  // any read that names another possible year is evidence of doubt (models give 0.95 AND an alternative)
+  const sure = last.c >= threshold && !disagree && !rs.some((r) => r.alts.some((a) => a !== last.year));
+  const options = [];
+  const add = (y) => { if (y && +y <= maxYear && !options.includes(y)) options.push(y); };
+  add(last.year);
+  if (!sure) {
+    for (const r of rs.slice(0, -1).reverse()) add(r.year);
+    for (const r of [...rs].reverse()) r.alts.forEach(add);
+    if (options.length === 1) confusableYears(last.year).forEach(add);
+  }
+  return { year: last.year, sure, confidence: last.c, options: options.slice(0, 4), source: 'read', disagree };
+}
+
+const NM_SET_RE = /\b(bu|brilliant|proof|pr|be|set|coffret|fdc|unc(irculated)?|mint set|prestige|specimen)\b/i;
+
+/** True when a Numista issue comes from a collector set (BU, Proof, coffret), not from circulation. */
+export function isSetIssue(issue) {
+  return !!(issue && issue.comment && NM_SET_RE.test(String(issue.comment)));
+}
+
+/** True when every issue of `year` in the list is a set issue (the coin never circulated that year). */
+export function yearOnlyInSets(issues, year) {
+  const ofYear = (issues || []).filter((i) => String(i.year) === String(year));
+  return ofYear.length > 0 && ofYear.every(isSetIssue);
+}
+

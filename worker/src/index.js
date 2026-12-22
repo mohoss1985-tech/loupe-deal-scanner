@@ -1,4 +1,6 @@
 // Loupe precise-data Worker (Builder P). Holds the server-side keys; the browser never sees them.
+// v2.5: /identify modes identify / read / date (focused year re-read on full-res crops), temperature 0, KV cache by image hash;
+//       /prices in the coin's own currency + ECB fx, BU/Proof set issues flagged.
 // Endpoints: GET /health, POST /identify, GET /candidates, GET /prices, GET /comps, GET /market (v2.4, watch prices with sources).
 // Secrets (wrangler secret put): NUMISTA_API_KEY, GEMINI_API_KEY, EBAY_CLIENT_ID, EBAY_CLIENT_SECRET (eBay optional), TAVILY_API_KEY (optional, /market).
 // Bindings (wrangler.toml, all optional so a missing one degrades instead of failing): CACHE (KV), LIMIT_API, LIMIT_AI (rate limit).
@@ -7,7 +9,7 @@ import {
   MARKET_TTL, MARKET_TTL_NONE, MARKET_FX_FALLBACK, marketQuery, marketSearchLinks, MARKET_EXTRACT_SCHEMA,
   marketExtractPrompt, itemsFromExtraction, marketGroundedPrompt, parseGroundedText, summarizeMarket, marketBasisLabel,
 } from './market.js';
-import { faceValueInfo, matchWord, compStats, gradeFromText, NUMISTA_GRADES, euroValuesFromPhysical, euroValueQuery, rankCandidates } from '../../src/lib/numis.js';
+import { faceValueInfo, isSetIssue, yearOnlyInSets, matchWord, compStats, gradeFromText, NUMISTA_GRADES, euroValuesFromPhysical, euroValueQuery, rankCandidates } from '../../src/lib/numis.js';
 
 const NUMISTA = 'https://api.numista.com/v3';
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta';
@@ -200,19 +202,36 @@ async function handlePrices(req, env, ctx, url) {
     return r ? { list: r } : { list: [] };
   });
   const issues = (issuesRaw.list || []).map((i) => ({ id: i.id, year: i.year ?? i.gregorian_year ?? null, mint_letter: i.mint_letter || null, mintage: i.mintage ?? null, comment: i.comment || null }));
-  // Pick the issue: given id, else the plain (no proof/BU set) issue of that year, else the first plain issue.
+  for (const i of issues) i.set = isSetIssue(i);
+  const fromSet = url.searchParams.get('set') === '1'; // the user says the piece comes from a BU/Proof set
+  // Pick the issue: given id, else the circulation (non-set) issue of that year, else (only if the user says it is
+  // from a set, or no circulation issue exists that year) a set issue, flagged so the client never prices a worn coin
+  // with a BU-set price (v2.5: France 20c 2003 exists only in BU/Proof sets).
   let issue = issueId ? issues.find((i) => String(i.id) === issueId) : null;
-  if (!issue && year) issue = issues.find((i) => String(i.year) === year && !i.comment) || issues.find((i) => String(i.year) === year);
-  if (!issue) issue = issues.find((i) => !i.comment) || issues[0] || null;
+  if (!issue && year) {
+    issue = fromSet ? (issues.find((i) => String(i.year) === year && i.set) || issues.find((i) => String(i.year) === year))
+      : (issues.find((i) => String(i.year) === year && !i.set) || issues.find((i) => String(i.year) === year));
+  }
+  if (!issue) issue = issues.find((i) => !i.set) || issues[0] || null;
+  const yearSetsOnly = !!year && yearOnlyInSets(issues, year);
+  // v2.5: price in the coin's OWN currency (EUR for a euro coin) so the face-value rule always applies; the requested
+  // currency only gets an explicit conversion with its ECB rate. Never a EUR amount with a $ sign.
+  const face = faceValueInfo(type);
+  const priceCur = face.applies && face.currency ? face.currency : currency;
   let prices = [];
   if (issue) {
-    const p = await cached(env, ctx, `price:v1:${typeId}:${issue.id}:${currency}`, DAY, async () => {
-      const r = await numista(env, `/types/${typeId}/issues/${issue.id}/prices`, { currency });
+    const p = await cached(env, ctx, `price:v1:${typeId}:${issue.id}:${priceCur}`, DAY, async () => {
+      const r = await numista(env, `/types/${typeId}/issues/${issue.id}/prices`, { currency: priceCur });
       return r || { prices: [] };
     });
     prices = (p.prices || []).filter((x) => NUMISTA_GRADES.includes(x.grade) && Number.isFinite(+x.price)).map((x) => ({ grade: x.grade, price: +x.price }));
   }
-  const face = faceValueInfo(type);
+  let fx = null;
+  if (priceCur !== currency) {
+    const f = await fxRates(env, ctx); // rates[X] = value of 1 X in EUR
+    const a = f?.rates?.[priceCur], b = f?.rates?.[currency];
+    if (a && b) fx = { from: priceCur, to: currency, rate: Math.round((a / b) * 1e6) / 1e6, source: f.source || 'ECB', date: f.date || null };
+  }
   return json(req, {
     type: {
       ...slimType(type),
@@ -229,7 +248,10 @@ async function handlePrices(req, env, ctx, url) {
     },
     issue,
     issues: issues.slice(0, 80),
-    currency,
+    year_sets_only: yearSetsOnly,
+    currency: priceCur,
+    requested_currency: currency,
+    fx,
     prices,
     face,
     source: { name: 'Numista', url: `https://en.numista.com/catalogue/pieces${type.id}.html` },
@@ -252,6 +274,9 @@ const IDENTIFY_CLUES_SCHEMA = {
     face_value: { type: 'number' },
     face_currency: SCH_STR,
     year: SCH_STR,
+    year_confidence: { type: 'number' },
+    year_alternatives: { type: 'array', items: SCH_STR },
+    date_box: SCH_BOX,
     mint_mark: SCH_STR,
     metal: { type: 'string', enum: METALS },
     edge: { type: 'string', enum: EDGES },
@@ -305,7 +330,11 @@ Coins and banknotes:
 - denomination: value with unit in English, as a catalogue would write it ("20 euro cent", "2 euro", "10 mark", "1 dollar", "5 francs").
 - denomination_visible: true ONLY if the value is printed on a side you can see. Many coins share one design across values (e.g. the German 10, 20 and 50 euro cent national side all show the Brandenburg Gate). If the value is not printed, set false, give your best guess and ask for the other side in photos_to_add.
 - face_value: number in the main unit (20 euro cent -> 0.2). face_currency: ISO 4217 code if the currency is still in use (EUR, USD, GBP, CHF), else "".
-- year exactly as printed, mint_mark (e.g. "A", "D", "F"), legend: all text you can read, separated by " | ".
+- year exactly as printed. year_confidence 0-1: how sure you are of EVERY digit. Small or worn digits are easy to confuse
+  (3/8, 1/7, 6/9, 0/9, 5/6): if any digit could be another, put the other readings in year_alternatives (e.g. year "2008",
+  year_alternatives ["2003"]) and keep year_confidence below 0.9. Never fill in a year you cannot see: "" if not readable.
+  date_box: [ymin,xmin,ymax,xmax] 0-1000 of the date digits in photo 1 (empty if no date).
+- mint_mark (e.g. "A", "D", "F"), legend: all text you can read, separated by " | ".
 - Euro coins: the common side shows the value and a map of Europe; the national side shows the country design, the 12 stars and the year. Read the country from the national side. If only the common side is visible, set country "" and ask for the other side in photos_to_add.
 - Physical clues (coins, always fill them, they decide the value when it is not printed):
   metal = the colour of the metal: "copper" (reddish-brown), "nordic_gold" (yellow-gold, one colour), "bimetal_gold_centre" (silver-coloured ring, gold-coloured centre), "bimetal_silver_centre" (gold-coloured ring, silver-coloured centre), "silver", "gold", "other", or "unknown".
@@ -320,6 +349,29 @@ name: a short human name ("20 euro cent, Germany, 2004").
 side_visible: "obverse", "reverse", "both" or "".
 checks: 3-5 visual originality checks, each pinned with box_2d [ymin,xmin,ymax,xmax] on a 0-1000 scale of photo 1. item_box: the piece in photo 1.
 confidence / confidence_pct: how sure you are of what you READ, not of the value.`;
+}
+
+// v2.5: second, focused pass on a high-resolution crop of the coin (or of its date): read the date and small text only.
+const READ_SCHEMA = {
+  type: 'object',
+  properties: {
+    year: SCH_STR, year_confidence: { type: 'number' }, year_alternatives: { type: 'array', items: SCH_STR },
+    digits: { type: 'array', items: { type: 'object', properties: { digit: SCH_STR, could_be: SCH_STR, why: SCH_STR }, required: ['digit'] } },
+    date_box: SCH_BOX, mint_mark: SCH_STR, legend: SCH_STR, country: SCH_STR,
+  },
+  required: ['year', 'year_confidence'],
+};
+
+function readPromptText(zoom) {
+  return `This is a ${zoom ? 'close-up of the DATE on' : 'close-up of'} a coin or banknote, cut from a phone photo at full resolution.
+Read ONLY the date (year) and small text. Do not guess anything that is not visible.
+- year: the 4 digits exactly as stamped. Look at each digit's shape: an 8 has two CLOSED loops, a 3 is open on the left;
+  a 7 has no foot, a 1 is a single stroke; 6 and 9 differ by where the loop is; a 0 is an oval with no tail.
+- digits: one entry per digit you are unsure of, with could_be (the other digit it could be) and why.
+- year_confidence 0-1 for the whole year. If any digit could be another, list the other full years in year_alternatives
+  (e.g. "2008" -> ["2003"]) and keep year_confidence below 0.9. "" if the date is not readable.
+- date_box: [ymin,xmin,ymax,xmax] 0-1000 of the date digits in this image.
+- mint_mark, legend (all readable text, " | " separated), country (English short name, "" if not readable).`;
 }
 
 function trayPromptText() {
@@ -337,7 +389,7 @@ async function gemini(env, parts, schema) {
   let last = null;
   for (const [i, model] of chain.entries()) {
     if (i === firstPass && last?.status !== 429) await new Promise((r) => setTimeout(r, 1200));
-    const body = { contents: [{ role: 'user', parts }], generationConfig: { temperature: 0.1, responseMimeType: 'application/json', responseJsonSchema: schema } };
+    const body = { contents: [{ role: 'user', parts }], generationConfig: { temperature: 0, responseMimeType: 'application/json', responseJsonSchema: schema } };
     let r;
     try {
       r = await fetch(`${GEMINI}/models/${encodeURIComponent(model)}:generateContent`, {
@@ -367,7 +419,15 @@ async function gemini(env, parts, schema) {
   throw last || new HttpError(502, 'upstream', 'No reader model available.');
 }
 
-async function handleIdentify(req, env) {
+async function sha256Hex(text) {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// v2.5: the same photo always gets the same answer. Answers are cached by a hash of the request (prompt version, mode,
+// kind, notes, image bytes) for 30 days; the model chain can fall back to another model, so this also pins the reading.
+const IDENTIFY_VERSION = 'id-v25';
+async function handleIdentify(req, env, ctx) {
   const len = Number(req.headers.get('Content-Length') || 0);
   if (len > MAX_BODY) throw new HttpError(413, 'too_large', 'Photos are too large. Send at most 4 photos of about 1 MB.');
   let body;
@@ -376,14 +436,32 @@ async function handleIdentify(req, env) {
     .filter((i) => typeof i?.data === 'string' && i.data.length > 100)
     .map((i) => ({ inline_data: { mime_type: /^image\/(jpeg|png|webp|heic|heif)$/.test(i.mime) ? i.mime : 'image/jpeg', data: i.data } }));
   if (!imgs.length) throw new HttpError(400, 'bad_request', 'No photo in the request.');
-  if (body.mode === 'tray') {
+  const mode = ['tray', 'read', 'date'].includes(body.mode) ? body.mode : 'identify';
+  const key = 'idf:' + await sha256Hex([IDENTIFY_VERSION, mode, body.kind || '', String(body.notes || '').slice(0, 300), ...imgs.map((i) => i.inline_data.data)].join('|'));
+  if (env.CACHE) {
+    try { const hit = await env.CACHE.get(key, 'json'); if (hit) return json(req, { ...hit, cached: true }); } catch {}
+  }
+  const out = await identifyRun(env, mode, body, imgs);
+  if (env.CACHE) {
+    const put = env.CACHE.put(key, JSON.stringify(out), { expirationTtl: 30 * DAY }).catch(() => {});
+    if (ctx?.waitUntil) ctx.waitUntil(put); else await put;
+  }
+  return json(req, out);
+}
+
+async function identifyRun(env, mode, body, imgs) {
+  if (mode === 'read' || mode === 'date') {
+    const { data, model } = await gemini(env, [{ text: readPromptText(mode === 'date') }, imgs[0]], READ_SCHEMA);
+    return { read: data && typeof data === 'object' ? data : {}, model, at: Date.now() };
+  }
+  if (mode === 'tray') {
     const { data, model } = await gemini(env, [{ text: trayPromptText() }, imgs[0]], TRAY_CLUES_SCHEMA);
-    return json(req, { tray: data, model, at: Date.now() });
+    return { tray: data, model, at: Date.now() };
   }
   const { data, model } = await gemini(env, [{ text: identifyPromptText(body.kind, body.notes, imgs.length) }, ...imgs], IDENTIFY_CLUES_SCHEMA);
   const clues = data && typeof data === 'object' ? data : {};
   clues.numista_grade = gradeFromText(clues.condition_grade, clues.condition_pct);
-  return json(req, { clues, model, at: Date.now() });
+  return { clues, model, at: Date.now() };
 }
 
 // ---------------------------------------------------------------- eBay (asking prices of live listings)
@@ -542,7 +620,15 @@ async function handleMarket(req, env, ctx, url) {
   const q = marketQuery(p);
   if (!q) throw new HttpError(400, 'bad_request', 'brand/model or name is required.');
   const key = `market:v2:${kind}:${q.toLowerCase()}`;
-  if (env.CACHE) { try { const hit = await env.CACHE.get(key, 'json'); if (hit) return json(req, { ...hit, cached: true }); } catch {} }
+  // v2.5: the range is in EUR; `currency` (the app currency) only adds an explicit ECB rate, never a silent conversion.
+  const want = (url.searchParams.get('currency') || '').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 3);
+  const withFx = async (o) => {
+    if (!want || want === (o.currency || 'EUR')) return o;
+    const f = await fxRates(env, ctx);
+    const a = f?.rates?.[o.currency || 'EUR'], b = f?.rates?.[want];
+    return a && b ? { ...o, fx: { from: o.currency || 'EUR', to: want, rate: Math.round((a / b) * 1e6) / 1e6, source: f.source || 'ECB', date: f.date || null } } : o;
+  };
+  if (env.CACHE) { try { const hit = await env.CACHE.get(key, 'json'); if (hit) return json(req, await withFx({ ...hit, cached: true })); } catch {} }
   await rateLimit(env, req, true); // uses Gemini: AI limiter (10/min/IP)
 
   const grounded = await groundedSources(env, ctx, p);
@@ -569,7 +655,7 @@ async function handleMarket(req, env, ctx, url) {
     const put = env.CACHE.put(key, JSON.stringify(out), { expirationTtl: ok ? MARKET_TTL : MARKET_TTL_NONE }).catch(() => {});
     if (ctx?.waitUntil) ctx.waitUntil(put); else await put;
   }
-  return json(req, out);
+  return json(req, await withFx(out));
 }
 
 // ---------------------------------------------------------------- router
@@ -584,7 +670,7 @@ export default {
       if (p === '/' || p === '/health') {
         return json(req, { ok: true, service: 'loupe-api', numista: !!env.NUMISTA_API_KEY, gemini: !!env.GEMINI_API_KEY, ebay: !!(env.EBAY_CLIENT_ID && env.EBAY_CLIENT_SECRET), market: { grounding: !!env.GEMINI_API_KEY, search: !!env.TAVILY_API_KEY }, cache: !!env.CACHE, ratelimit: !!(env.LIMIT_API && env.LIMIT_AI) });
       }
-      if (p === '/identify' && req.method === 'POST') { await rateLimit(env, req, true); return await handleIdentify(req, env); }
+      if (p === '/identify' && req.method === 'POST') { await rateLimit(env, req, true); return await handleIdentify(req, env, ctx); }
       if (req.method !== 'GET') throw new HttpError(405, 'method_not_allowed', 'Use GET.');
       await rateLimit(env, req, false);
       if (p === '/candidates') return await handleCandidates(req, env, ctx, url);

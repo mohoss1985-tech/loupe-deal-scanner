@@ -45,7 +45,7 @@ export function basisLineHtml(a) {
   else if (pb === 'face_value') { tone = 'ok'; icon = 'circle-check'; text = 'Everyday circulation coin: worth its face value'; }
   else if (pb === 'catalogue') {
     tone = 'ok'; icon = 'circle-check';
-    const g = a.grade_prices?.grade || a.catalogue?.grade;
+    const g = a.grade_prices?.price_grade || a.grade_prices?.grade || a.catalogue?.grade;
     text = `Numista price guide${g ? `, grade ${String(g).toUpperCase()}` : ''}`;
   } else if (pb === 'asking_listings') { tone = 'ok'; icon = 'circle-check'; text = `From ${a.comps?.n ?? 'live'} eBay asking prices, lowered 15 %`; }
   else if (pb === 'none') { tone = 'mute'; icon = 'circle-help'; text = 'No price found yet'; }
@@ -59,6 +59,57 @@ export function basisLineHtml(a) {
 }
 
 
+/** v2.5 key numbers under the verdict. Never "Pay up to 0 $": no asking price -> no "Pay up to"; face value -> "Pay no
+ * more than face value"; resale below fees + shipping -> say it is not worth flipping. */
+export function keyNumsHtml(a, deal) {
+  const c = a.currency;
+  let left = '';
+  if (a.price_basis === 'face_value' && a.face_value) left = `<div><small>Pay no more than face value</small><b>${esc(uiMoney(a.face_value.value, a.face_value.currency || c))}</b></div>`;
+  else if (a.value_mid != null && deal?.max_pay != null && deal.max_pay <= 0) left = `<div class="kn-note"><small>Pay up to</small><b class="kn-txt">Not worth flipping</b><small>fees and shipping eat the resale</small></div>`;
+  else if (a.ask != null && deal?.max_pay != null) left = `<div><small>Pay up to</small><b>${esc(uiMoney(deal.max_pay, c))}</b></div>`;
+  return `<div class="keynums">${left}<div><small>Resale</small><b>${esc(rangeText(a.value_low, a.value_high, c))}</b></div></div>`;
+}
+
+/** v2.5 explicit currency: prices stay in the piece's own currency; a conversion always names its rate and source. */
+export function fxNoteHtml(a) {
+  const out = [];
+  const fx = a?.fx;
+  if (fx && fx.rate > 0 && a.value_mid != null && fx.from === a.currency) {
+    out.push(`≈ ${uiMoney(Math.round(a.value_mid * fx.rate * 100) / 100, fx.to)} at 1 ${fx.from} = ${fx.rate.toFixed(4).replace(/0+$/, '').replace(/\.$/, '')} ${fx.to} (${fx.source || 'ECB'}${fx.date ? ', ' + fx.date : ''})`);
+  }
+  const ac = a?.ask_converted;
+  if (ac && ac.rate) out.push(`Your asking ${uiMoney(ac.value, ac.currency)} = ${uiMoney(a.ask, a.currency)} at that rate`);
+  else if (ac) out.push(`Asking ${uiMoney(ac.value, ac.currency)} not compared: no exchange rate to ${a.currency} right now. Type it in ${a.currency}.`);
+  return out.length ? `<p class="fxnote">${out.map((t) => `<span>${esc(t)}</span>`).join('')}</p>` : '';
+}
+
+/** v2.5 "Year: 2008 or 2003? Tap to confirm" chips (+ Other). Shown only while the year is unsure. */
+export function yearCheckHtml(a) {
+  const yc = a?.year_check;
+  if (!yc || !yc.options?.length) return '';
+  const why = yc.suspect === 'sets_only' ? ' That year was only struck for collector sets, so the date was probably misread.' : '';
+  const price = a.value_mid != null && yc.same ? ` Same price for ${yc.options.join(' and ')}.` : (a.value_mid == null ? ' Price after you confirm.' : '');
+  return `<div class="yearchk" role="group" aria-label="Confirm the year">
+    <p><b>Year: ${esc(yc.options.join(' or '))}?</b> Tap the year stamped on the coin.${esc(why + price)}</p>
+    <div class="yc-chips">${yc.options.map((y) => `<button type="button" class="btn yc-chip" data-year="${esc(y)}">${esc(y)}</button>`).join('')}<button type="button" class="btn ghost yc-chip" data-year-other>Other</button></div>
+    <form class="yc-other" data-year-form hidden><input name="year" inputmode="numeric" maxlength="4" placeholder="Year on the coin" aria-label="Year on the coin" autocomplete="off"><button class="btn" type="submit">Use</button></form>
+  </div>`;
+}
+
+const SHEET_FIELD_WORD = { read: 'read from the photo', confirmed: 'confirmed by you', unsure: 'not sure, please confirm', matched: 'catalogue match', picked: 'picked by you', none: 'not readable' };
+/** v2.5 provenance: what came from the photo reader (read) vs confirmed by the user vs the catalogue. */
+export function readFieldsHtml(a) {
+  const f = a?.fields;
+  if (!f) return '';
+  const row = (label, x) => {
+    if (!x) return '';
+    const val = x.status === 'unsure' ? (x.options || []).join(' or ') + '?' : (x.value ?? '—');
+    const pct = x.status === 'read' && x.confidence != null ? `, ${Math.round(x.confidence * 100)} % sure` : '';
+    return `<dt>${esc(label)}</dt><dd><b>${esc(val)}</b> <small class="fs-${esc(x.status)}">${esc((SHEET_FIELD_WORD[x.status] || x.status) + pct)}</small></dd>`;
+  };
+  return `<dl class="readfields">${row('Year', f.year)}${row('Country', f.country)}${row('Type', f.denomination)}</dl>`;
+}
+
 const SHEET_KIND_WORD = { sold: 'sold', asking: 'asking', guide: 'guide', search: 'search' };
 function sheetDay(t) { return t ? String(t).slice(0, 10) : ''; }
 function sheetExt(url, label, cls = '') {
@@ -68,7 +119,7 @@ function sheetExt(url, label, cls = '') {
 /** One short line naming the price basis, used in "How we got" (deal math) and the share text. */
 export function priceSourceLabel(a) {
   const pb = a?.price_basis, m = a?.market;
-  if (pb === 'catalogue') return `Numista catalogue guide, grade ${String(a.grade_prices?.grade || a.catalogue?.grade || '').toUpperCase() || '—'}`;
+  if (pb === 'catalogue') return `Numista catalogue guide, grade ${String(a.grade_prices?.price_grade || a.grade_prices?.grade || a.catalogue?.grade || '').toUpperCase() || '—'}`;
   if (pb === 'face_value') return 'Face value (legal tender)';
   if (pb === 'asking_listings') return `${a.comps?.n ?? ''} eBay asking prices, lowered 15 %`;
   if (pb === 'market_sold') return `${m?.n} sold results found on the web (median)`;
@@ -112,6 +163,8 @@ export function preciseHtml(a) {
   if (!a || a.engine !== 'precise') return '';
   const out = [];
   const cat = a.catalogue, gp = a.grade_prices, comps = a.comps;
+  const rf = readFieldsHtml(a);
+  if (rf) out.push(rf);
   if (cat) {
     const issue = cat.issue;
     const meta = [cat.issuer, issue?.year, issue?.mintage ? `mintage ${Number(issue.mintage).toLocaleString('en')}` : '', cat.composition].filter(Boolean);
@@ -234,9 +287,8 @@ export function createSheet(rootEl) {
   function peekHtml(a, deal) {
     const c = a.currency;
     const v = deal?.verdict;
-    const top = v
-      ? stampHtml(v)
-      : `<div class="noask">${uiIcon('tag')}<span>Add the asking price for a verdict</span></div>`;
+    // v2.5: the asking-price call to action already sits on the result card (HUD); here only the field itself.
+    const top = v ? stampHtml(v) : '';
     const askInline = v == null || a.ask == null
       ? `<form class="inlineask" data-form="ask"><label class="askbox"><span class="vh">Asking price</span><span class="cur" aria-hidden="true">${esc(sheetCurSymbol(c))}</span><input name="ask" inputmode="decimal" autocomplete="off" placeholder="Asking price" value="${a.ask ?? ''}"></label><button class="btn pri" type="submit">Get verdict</button></form>`
       : '';
@@ -244,11 +296,10 @@ export function createSheet(rootEl) {
       ${top}
       ${basisLineHtml(a)}
       ${v && v !== 'BUY' ? `<p class="verline">${esc(verdictLine(deal, a))}</p>` : ''}
+      ${yearCheckHtml(a)}
       ${askInline}
-      <div class="keynums">
-        ${a.price_basis === 'face_value' && a.face_value ? `<div><small>Face value, pay no more</small><b>${esc(uiMoney(a.face_value.value, a.face_value.currency || c))}</b></div>` : `<div><small>Pay up to</small><b>${esc(uiMoney(deal?.max_pay, c))}</b></div>`}
-        <div><small>Resale</small><b>${esc(rangeText(a.value_low, a.value_high, c))}</b></div>
-      </div>
+      ${keyNumsHtml(a, deal)}
+      ${fxNoteHtml(a)}
       ${priceSourceHtml(a)}
       <p class="disc">Estimate, not an appraisal. Check sold listings before big buys.</p>
     </div>`;
@@ -265,10 +316,10 @@ export function createSheet(rootEl) {
     return `
     <section class="sec" aria-label="Deal">
       ${askEdit}
-      ${deal?.max_pay != null && a.price_basis !== 'face_value' ? `<div class="dealline"><span>Open at ${esc(uiMoney(deal.open_with, c))}</span>${deal.profit != null ? `<span>Profit ≈ ${esc(uiMoney(deal.profit, c))}</span>` : ''}${roiPct != null && roiPct <= 300 ? `<span>ROI ${roiPct} %</span>` : ''}</div>` : ''}
+      ${deal?.max_pay > 0 && a.ask != null && a.price_basis !== 'face_value' ? `<div class="dealline"><span>Open at ${esc(uiMoney(deal.open_with, c))}</span>${deal.profit != null ? `<span>Profit ≈ ${esc(uiMoney(deal.profit, c))}</span>` : ''}${roiPct != null && roiPct <= 300 ? `<span>ROI ${roiPct} %</span>` : ''}</div>` : ''}
       ${deal?.hint ? `<p class="hintq">${esc(deal.hint)}</p>` : ''}
       ${rangeBarHtml(a, deal)}
-      ${deal?.max_pay != null && a.price_basis !== 'face_value' ? `<details class="how"><summary>How we got ${esc(uiMoney(deal.max_pay, c))}${uiIcon('chevron-down')}</summary>
+      ${deal?.max_pay > 0 && a.price_basis !== 'face_value' ? `<details class="how"><summary>How we got ${esc(uiMoney(deal.max_pay, c))}${uiIcon('chevron-down')}</summary>
         <dl>
           <dt>Price source</dt><dd>${esc(priceSourceLabel(a))}</dd>
           <dt>Price basis (between low and mid, by confidence)</dt><dd>${esc(uiMoney(deal.basis, c))}</dd>
@@ -347,6 +398,16 @@ export function createSheet(rootEl) {
       const i = +b.dataset.check;
       api.focusCheck(i, true);
       fire('check', { i });
+    }));
+    body.querySelectorAll('[data-year]').forEach((b) => b.addEventListener('click', () => fire('year', { year: b.dataset.year })));
+    body.querySelectorAll('[data-year-other]').forEach((b) => b.addEventListener('click', () => {
+      const f = b.closest('.yearchk')?.querySelector('[data-year-form]');
+      if (f) { f.hidden = false; f.querySelector('input').focus(); }
+    }));
+    body.querySelectorAll('[data-year-form]').forEach((f) => f.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const y = String(f.querySelector('input').value || '').match(/^\s*(1[5-9]\d\d|20\d\d)\s*$/)?.[1];
+      if (y) fire('year', { year: y }); else f.querySelector('input').setAttribute('aria-invalid', 'true');
     }));
     body.querySelectorAll('[data-form=ask]').forEach((f) => f.addEventListener('submit', (e) => {
       e.preventDefault();

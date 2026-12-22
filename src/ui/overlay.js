@@ -2,7 +2,7 @@
 //   createOverlay(stageEl) -> {reticle(state, box?), checks(list, onPick), priceTag(box, text), tray(tray, onPick), focusCheck(i), clear()}
 // Boxes are box_2d [ymin,xmin,ymax,xmax] on a 0-1000 grid of the photo. The layer is fitted to the photo's
 // rendered rect (object-fit maths on the still), so % positions inside it land on the photo at any size.
-import { boxToPct } from '../lib/schema.js';
+import { boxToPct, dedupeBoxes } from '../lib/schema.js';
 import { esc } from '../lib/util.js';
 
 const OV_ICON = {
@@ -112,7 +112,7 @@ export function createOverlay(stageEl) {
     const W = layer.clientWidth, H = layer.clientHeight;
     if (!W || !H) return;
     const placed = [];
-    st.pins.forEach((pin) => {
+    [...new Set(st.pins)].forEach((pin) => {
       if (!pin) return;
       const b = pin._box;
       let x = (b[1] / 1000) * W, y = (b[0] / 1000) * H;
@@ -182,11 +182,17 @@ export function createOverlay(stageEl) {
     st.regions = [];
     st.focus = -1;
     let n = 0;
-    (list || []).forEach((c, i) => {
-      if (!c || !c.box_2d || (c.photo != null && c.photo !== 0)) return; // pins only for the photo on stage; the sheet lists the rest
+    // v2.5: checks whose boxes mark the same region (IoU > 0.5) share ONE pin, so a single coin never shows "1" and "2"
+    // stacked on top of each other. The pin keeps the first check's number; the sheet still lists every check.
+    const onStage = (list || []).map((c) => (c && c.box_2d && (c.photo == null || c.photo === 0) ? c : null));
+    dedupeBoxes(onStage).forEach((grp) => {
+      const i = grp.index, c = list[i];
       const p = boxToPct(c.box_2d);
       if (!p) return;
-      const status = OV_ICON[c.status] ? c.status : 'unknown';
+      const group = grp.merged.map((k) => list[k]);
+      const rank = { fail: 3, warn: 2, unknown: 1, ok: 0 };
+      const worst = group.reduce((w, x) => ((rank[x.status] ?? 1) > (rank[w] ?? 1) ? x.status : w), c.status);
+      const status = OV_ICON[worst] ? worst : 'unknown';
       const reg = document.createElement('div');
       reg.className = `ov-chk ov-reg s-${status}`;
       ovPlace(reg, c.box_2d);
@@ -196,7 +202,9 @@ export function createOverlay(stageEl) {
       pin.style.left = p.left + '%';
       pin.style.top = p.top + '%';
       pin.innerHTML = `<span class="n">${i + 1}</span><span class="b">${ovSvg(status)}</span>`;
-      pin.setAttribute('aria-label', `Check ${i + 1}: ${c.label || 'check'}, ${OV_WORD[status]}`);
+      pin.setAttribute('aria-label', group.length > 1
+        ? `Checks ${grp.merged.map((k) => k + 1).join(', ')}: ${group.map((x) => x.label || 'check').join(', ')}, ${OV_WORD[status]}`
+        : `Check ${i + 1}: ${c.label || 'check'}, ${OV_WORD[status]}`);
       pin._box = [p.top * 10, p.left * 10];
       pin.addEventListener('click', (e) => { e.stopPropagation(); onPick?.(i); });
       const delay = OV_REDUCED.matches ? 0 : n * 150;
@@ -204,8 +212,7 @@ export function createOverlay(stageEl) {
       reg.style.animationDelay = delay + 'ms';
       boxes.appendChild(reg);
       boxes.appendChild(pin);
-      st.pins[i] = pin;
-      st.regions[i] = reg;
+      for (const k of grp.merged) { st.pins[k] = pin; st.regions[k] = reg; }
       n++;
     });
     layer.classList.toggle('has-pins', n > 0);
@@ -319,10 +326,11 @@ export function createOverlay(stageEl) {
     focusCheck(i) {
       st.focus = i;
       layer.classList.toggle('focusing', i != null && i >= 0 && !!st.pins[i]);
+      const on = st.pins[i];
       st.pins.forEach((p, k) => {
         if (!p) return;
-        p.classList.toggle('on', k === i);
-        st.regions[k]?.classList.toggle('on', k === i);
+        p.classList.toggle('on', p === on); // merged checks share one pin
+        st.regions[k]?.classList.toggle('on', p === on);
       });
       const p = st.pins[i];
       if (p) { p.classList.remove('ping'); void p.offsetWidth; p.classList.add('ping'); }

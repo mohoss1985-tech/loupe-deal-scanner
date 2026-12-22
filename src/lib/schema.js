@@ -131,6 +131,42 @@ export function normBox(b) {
   return [y0, x0, y1, x1];
 }
 
+/** Intersection over union of two [ymin,xmin,ymax,xmax] boxes (0..1). */
+export function boxIoU(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b)) return 0;
+  const iy = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0]));
+  const ix = Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
+  const inter = iy * ix;
+  const area = (x) => Math.max(0, x[2] - x[0]) * Math.max(0, x[3] - x[1]);
+  const u = area(a) + area(b) - inter;
+  return u > 0 ? inter / u : 0;
+}
+
+/** True when two boxes mark the same piece/region: IoU > 0.5, or one's centre is inside the other and sizes are close. */
+export function sameRegion(a, b) {
+  if (boxIoU(a, b) > 0.5) return true;
+  const area = (x) => Math.max(1, (x[2] - x[0]) * (x[3] - x[1]));
+  const inside = (p, q) => { const cy = (p[0] + p[2]) / 2, cx = (p[1] + p[3]) / 2; return cy >= q[0] && cy <= q[2] && cx >= q[1] && cx <= q[3]; };
+  const ratio = Math.min(area(a), area(b)) / Math.max(area(a), area(b));
+  return ratio >= 0.5 && (inside(a, b) || inside(b, a));
+}
+
+/**
+ * Group items whose box marks the same region (v2.5: one coin = one marker).
+ * items: [{box_2d}|{box}] -> [{index, box, merged:[indexes]}] in input order; items without a box are skipped.
+ */
+export function dedupeBoxes(items, key = 'box_2d') {
+  const out = [];
+  (items || []).forEach((it, i) => {
+    const b = normBox(it?.[key]);
+    if (!b) return;
+    const hit = out.find((g) => sameRegion(g.box, b));
+    if (hit) hit.merged.push(i);
+    else out.push({ index: i, box: b, merged: [i] });
+  });
+  return out;
+}
+
 /** ok = 1, warn/unknown = 0.5, fail = 0. Capped at 97: photos alone never prove 100 %. null if no checks. */
 export function originalPct(checks) {
   if (!Array.isArray(checks) || !checks.length) return null;
@@ -232,7 +268,7 @@ export function normalize(raw, opts = {}) {
 /** Normalize a tray answer. Never throws. Picks the best item by score, then by est_high. */
 export function normalizeTray(raw, opts = {}) {
   const r = raw && typeof raw === 'object' ? raw : {};
-  const items = (Array.isArray(r.items) ? r.items : [])
+  const all = (Array.isArray(r.items) ? r.items : [])
     .map((it, i) => ({
       id: scStr(it?.id) || 't' + (i + 1),
       label: scStr(it?.label) || String(i + 1),
@@ -244,8 +280,9 @@ export function normalizeTray(raw, opts = {}) {
       best: false,
       note: scStr(it?.note) || '',
     }))
-    .filter((it) => it.box_2d)
-    .slice(0, 24);
+    .filter((it) => it.box_2d);
+  // v2.5: the same piece boxed twice (IoU > 0.5) is one piece, one marker
+  const items = dedupeBoxes(all).map((g) => all[g.index]).slice(0, 24);
   items.forEach((it, i) => { it.label = String(i + 1); });
   if (items.length) {
     const rank = (it) => (it.score ?? 0) * 1000 + (it.est_high ?? 0) / 1000;

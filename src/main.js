@@ -12,7 +12,7 @@ import { canLiveCamera, startCamera, fileFallback } from './ui/camera.js';
 import { createOverlay } from './ui/overlay.js';
 import { createHud, uiIcon, uiMoney, uiVibrate } from './ui/hud.js';
 import { createSheet, sheetCurSymbol } from './ui/sheet.js';
-import { confirmCandidates } from './ui/confirm.js';
+import { confirmCandidates, confirmYear } from './ui/confirm.js';
 import { renderSettings, LOUPE_VERSION } from './ui/settings.js';
 import { renderCollection } from './ui/collection.js';
 
@@ -298,7 +298,7 @@ async function mnAddFiles(files, scanNow) {
   for (const f of files) {
     if (mn.staged.length >= 4) { mnToast('Up to 4 photos per piece.'); break; }
     try {
-      const blob = await shrink(f, 1400);
+      const blob = await shrink(f, 2560);
       mn.staged.push({ blob, url: URL.createObjectURL(blob) });
     } catch { mnToast("Couldn't read that image. Try another photo."); }
   }
@@ -327,8 +327,9 @@ function mnSetKind(k) {
 }
 
 function mnSyncAskField() {
+  if (mn.ask == null) mn.askCur = null;
   mnEl('ask').value = mn.ask == null ? '' : String(mn.ask);
-  mnEl('askCur').textContent = sheetCurSymbol(mn.settings.currency);
+  mnEl('askCur').textContent = sheetCurSymbol(mn.askCur || mn.settings.currency);
 }
 
 function mnDockScanning(on) {
@@ -348,6 +349,9 @@ function mnOpts(extra = {}, demo = mnIsDemo()) {
     ask: demo && (mn.ask == null || mn.askAuto) ? undefined : mn.ask,
     // precise engine: the user confirms the catalogue match before any price lookup
     confirm: (cands, ctx) => confirmCandidates(cands, { ...ctx, signal: extra.signal || mn.scan?.signal }),
+    // v2.5: the date is hard to read -> the user taps the year (never a guessed year stated as fact)
+    confirmYear: (ctx) => confirmYear({ ...ctx, signal: extra.signal || mn.scan?.signal }),
+    ask_currency: mn.askCur || mn.settings.currency,
     ...extra,
   };
 }
@@ -379,7 +383,7 @@ async function mnShutter() {
   if (demo) return mnDemoScan();
   if (mn.cam) {
     mnFlash();
-    try { const b = await mn.cam.capture(); return mnScan([await shrink(b, 1400)], {}); } catch { mnToast("Couldn't take the photo. Try again."); return; }
+    try { const b = await mn.cam.capture(); return mnScan([await shrink(b, 2560)], {}); } catch { mnToast("Couldn't take the photo. Try again."); return; }
   }
   mnEl('capIn').click();
 }
@@ -415,7 +419,7 @@ function mnPushRoute(r) {
   document.body.dataset.view = r;
 }
 
-async function mnScan(blobs, { demoId, fromTray = false } = {}) {
+async function mnScan(blobs, { demoId, fromTray = false, year = null } = {}) {
   mn.scan?.abort();
   const ctrl = new AbortController();
   mn.scan = ctrl;
@@ -426,7 +430,8 @@ async function mnScan(blobs, { demoId, fromTray = false } = {}) {
   // a sample's asking price never leaks into a real scan (audit P1-2)
   if (!sample && mn.askAuto) { mn.ask = null; mn.askAuto = false; mnSyncAskField(); }
   mnBadge(sample);
-  mn.retry = () => mnScan(blobs, { demoId, fromTray });
+  mn.retry = () => mnScan(blobs, { demoId, fromTray, year });
+  mn.lastBlobs = blobs;
   mnDismissFirstRun();
   if (!fromTray) mnSetMode('single');
   mnFlash();
@@ -448,7 +453,7 @@ async function mnScan(blobs, { demoId, fromTray = false } = {}) {
   const t0 = performance.now();
   let tFirst = null;
   try {
-    const a = await eng.appraise(blobs, mnOpts({ signal: ctrl.signal, demoId }, sample), (stage, p) => {
+    const a = await eng.appraise(blobs, mnOpts({ signal: ctrl.signal, demoId, year }, sample), (stage, p) => {
       if (ctrl.signal.aborted || mn.scan !== ctrl) return;
       if (tFirst == null) tFirst = performance.now() - t0;
       mn.hud.stage(stage, p);
@@ -632,8 +637,18 @@ function mnRecomputeShown() {
 
 function mnWireSheet(root) {
   root.addEventListener('loupe:ask', (e) => {
-    mn.ask = e.detail.ask; mn.askAuto = false; mnSyncAskField();
+    mn.ask = e.detail.ask; mn.askAuto = false;
+    mn.askCur = mn.last?.a?.currency || null; // typed next to the result's own currency symbol
+    if (mn.last) mn.last.a.ask_converted = null;
+    mnSyncAskField();
     mnRecomputeShown();
+  });
+  // v2.5: "Year: 2008 or 2003? Tap to confirm" chips in the result: re-price with the confirmed year (the photo reads
+  // come back from the Worker cache, so this costs no new AI call).
+  root.addEventListener('loupe:year', (e) => {
+    const y = String(e.detail?.year || '');
+    if (!/^\d{4}$/.test(y) || !mn.lastBlobs?.length) return;
+    mnScan(mn.lastBlobs, { year: y });
   });
   root.addEventListener('loupe:notes', (e) => { mn.notes = e.detail.notes; mnEl('dockNotes').value = mn.notes; if (mn.last) mn.last.a.notes = mn.notes; });
   root.addEventListener('loupe:check', (e) => mn.overlay.focusCheck(e.detail.i));
@@ -676,7 +691,7 @@ function mnWireSheet(root) {
     const L = mn.last; if (!L) return;
     const a = L.a, d = L.deal;
     const word = { BUY: 'BUY', NEGOTIATE: 'NEGOTIATE', PASS: 'PASS', CANT_TELL: "CAN'T TELL" }[d?.verdict] || 'No verdict yet';
-    const text = `${a.name || 'Unidentified piece'}: ${word}.${d?.max_pay != null ? ` Pay up to ${uiMoney(d.max_pay, a.currency)}.` : ''}${a.value_low != null ? ` Resale ≈ ${uiMoney(a.value_low, a.currency)}–${uiMoney(a.value_high, a.currency)}.` : ''} Estimate, not an appraisal. (Loupe)`;
+    const text = `${a.name || 'Unidentified piece'}: ${word}.${d?.max_pay > 0 && a.ask != null ? ` Pay up to ${uiMoney(d.max_pay, a.currency)}.` : ''}${a.value_low != null ? ` Resale ≈ ${uiMoney(a.value_low, a.currency)}–${uiMoney(a.value_high, a.currency)}.` : ''} Estimate, not an appraisal. (Loupe)`;
     try {
       if (navigator.share) { await navigator.share({ title: 'Loupe verdict', text }); return; }
       await navigator.clipboard.writeText(text);
@@ -780,6 +795,7 @@ function mnPreviewEngine() {
     async appraise(blobs, opts, onStage) {
       if (MN_PARAMS.get('fail') === 'network') throw new LoupeError('cors');
       if (/^watch/.test(MN_PARAMS.get('item') || '')) return mnPreviewWatch(opts, onStage, MN_PARAMS.get('item') === 'watch-none');
+      if (MN_PARAMS.get('item') === 'fr-year') return mnPreviewFrYear(blobs, opts, onStage);
       const pick = await opts.confirm(cands, { clues: { denomination: '20 euro cent', country: 'Germany', year: '2004' }, photo: blobs[0], hidden: false });
       const c = pick || null;
       const prices = ['g', 'vg', 'f', 'vf', 'xf'].map((g) => ({ grade: g, price: 0.2 })).concat([{ grade: 'au', price: 0.5 }, { grade: 'unc', price: 0.8 }]);
@@ -803,6 +819,35 @@ function mnPreviewEngine() {
     },
     scanTray() { throw new LoupeError('bad_output', 'Tray is not in the preview.'); },
   };
+}
+
+/* ?preview=precise&item=fr-year (v2.5): Mo's French 20c whose date reads 2008 or 2003. Same shape as the real engine's
+   output (tools/smoke-precise.mjs case 4b): the year dialog first, then (if "Not sure") the result with year chips. */
+async function mnPreviewFrYear(blobs, opts, onStage) {
+  const y = opts.year || await opts.confirmYear({ options: ['2008', '2003'], zoom: blobs[0], confidence: 0.9 });
+  const sure = !!y;
+  const face = { value: 0.2, currency: 'EUR', text: '20 Euro Cents' };
+  const fx = { from: 'EUR', to: 'USD', rate: 1.069, source: 'ECB (frankfurter.dev)', date: '2026-12-22' };
+  const title = sure ? (+y >= 2007 ? '20 Euro Cents (2nd map)' : '20 Euro Cents (1st map)') : '20 Euro Cents';
+  const a = {
+    id: 'preview-fr-' + Date.now(), engine: 'precise', category: 'coin', currency: 'EUR', ask: opts.ask ?? null,
+    name: `${title}, France${sure ? ', ' + y : ''}`, maker_or_issuer: 'France', origin: 'France', year_or_period: sure ? y : '2008 or 2003?',
+    confidence: 'high', confidence_pct: 95, condition_grade: 'Extremely Fine (XF)', condition_pct: 80, item_box: [300, 380, 600, 700],
+    checks: [{ label: 'Design', status: 'ok', note: 'Sower design as expected', box_2d: [300, 380, 600, 700] }, { label: 'Outline', status: 'ok', note: 'Spanish flower, 7 notches', box_2d: [305, 390, 610, 705] }],
+    value_low: 0.2, value_mid: 0.2, value_high: 0.2, price_basis: 'face_value', face_value: face, fx,
+    summary: `Face value: €0.20. Everyday circulation coin in a worn grade, worth its face value whatever the issue. Pay no more than face value.${sure ? '' : ' Same value for 2008 and 2003, so the unsure year doesn\'t change the price.'}`,
+    negotiation_hint: 'Pay no more than face value (€0.20).',
+    sources: [{ title: `Numista: ${title} (France)`, url: 'https://en.numista.com/6373' }],
+    catalogue: { title, issuer: 'France', url: 'https://en.numista.com/6373', issue: sure ? { year: +y, mintage: 25500000 } : null, grade: 'xf', exact: true, checked_at: new Date().toISOString() },
+    grade_prices: { currency: 'EUR', prices: [{ grade: 'vf', price: 0.2 }, { grade: 'unc', price: 0.25 }], grade: 'xf' },
+    year_check: sure ? null : { options: ['2008', '2003'], same: true, confidence: 0.9 },
+    fields: { year: sure ? { value: y, status: 'confirmed', confidence: 1 } : { value: null, status: 'unsure', confidence: 0.9, options: ['2008', '2003'] }, country: { value: 'France', status: 'read' }, denomination: { value: title, status: 'matched' } },
+    comps: null, comps_status: 'not_configured',
+  };
+  onStage('identify', { name: a.name, origin: a.origin, year_or_period: a.year_or_period, currency: 'EUR', item_box: a.item_box });
+  onStage('originality', { checks: a.checks });
+  onStage('resale', { value_low: 0.2, value_mid: 0.2, value_high: 0.2, currency: 'EUR', item_box: a.item_box });
+  return a;
 }
 
 /* ?preview=precise&item=watch (or watch-none): the v2.4 source line for a watch. Sample figures, labelled

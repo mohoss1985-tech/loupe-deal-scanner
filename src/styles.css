@@ -599,3 +599,23 @@ body.has-dialog{overflow:hidden}
 .ps-all{min-height:32px;padding:0;border:0;background:none;color:var(--brass-ink);font-size:13px;font-weight:600;text-decoration:underline;text-underline-offset:2px;cursor:pointer}
 .grades caption a{display:inline-flex;align-items:center;gap:3px}
 .grades caption svg.i{width:13px;height:13px}
+
+/* v2.5: unsure year chips, explicit currency, read vs confirmed fields, no "Pay up to 0" */
+.yearchk{margin:10px 0;padding:10px 12px;border-radius:var(--r-row);background:color-mix(in oklab,var(--surface),var(--brass) 14%);font-size:15px;line-height:1.4}
+.yearchk p{margin:0 0 8px}
+.yc-chips,.cy-chips{display:flex;flex-wrap:wrap;gap:8px}
+.yc-chip,.cy-chip{min-height:44px;min-width:76px;font-size:17px;font-weight:600;font-variant-numeric:tabular-nums}
+.yc-other,.cy-other{display:flex;gap:8px;margin-top:8px}
+.yc-other input{flex:1;min-height:44px;padding:0 12px;border:1px solid var(--input-line);border-radius:10px;background:transparent;color:inherit;font:inherit}
+.cy-zoom{margin:0 0 14px;text-align:center}
+.cy-zoom img{max-width:100%;max-height:220px;border-radius:12px;border:1px solid var(--line);image-rendering:auto}
+.cy-zoom figcaption{font-size:13px;color:var(--mute);margin-top:4px}
+.fxnote{margin:-2px 0 8px;font-size:13px;line-height:1.4;color:var(--mute)}
+.fxnote span{display:block}
+.keynums .kn-txt{font-size:18px;line-height:1.25}
+.readfields{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:0 0 12px;font-size:15px}
+.readfields dt{color:var(--mute)}
+.readfields dd{margin:0}
+.readfields small{color:var(--mute)}
+.readfields .fs-unsure{color:var(--warn-t)}
+.readfields .fs-confirmed,.readfields .fs-matched{color:var(--ok-t)}

@@ -5,7 +5,7 @@
 // The camera adds its own glass tools (torch, switch camera) top-right on the stage, live camera only and only when
 // supported (torch: Android Chrome; switch: 2+ cameras). main.js needs no hook.
 
-const CAM_MAX = 1400;
+const CAM_MAX = 2560; // v2.5: keep the full frame; the coin and its date are cropped from it before reading
 const CAM_FLIP_SVG = '<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 19H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/><path d="M13 5h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5"/><circle cx="12" cy="12" r="3"/><path d="m18 22-3-3 3-3"/><path d="m6 2 3 3-3 3"/></svg>';
 const CAM_TORCH_SVG = '<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6c0 2-2 2-2 4v10a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2V10c0-2-2-2-2-4V2h12z"/><path d="M6 6h12"/><path d="M12 12v.01"/></svg>';
 
@@ -170,7 +170,7 @@ export async function startCamera(videoEl, { onError } = {}) {
       document.removeEventListener('pointerdown', resumeOnTap, true);
       removeEventListener('pagehide', onHide);
     },
-    /** Grabs the current frame as a JPEG blob, longest side ≤ 1400px. */
+    /** Grabs the current frame as a JPEG blob, longest side ≤ 2560px (full resolution for the date crop). */
     async capture() {
       if (stopped || !stream) throw camErr('InvalidStateError', 'The camera is not running.');
       const w = videoEl.videoWidth, h = videoEl.videoHeight;

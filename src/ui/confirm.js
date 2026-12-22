@@ -1,4 +1,5 @@
 // ui/confirm.js (Builder P, designed in v2.1). "Which one is it?" picker (research/04-ux-audit.md, Screen A).
+// confirmYear({options, zoom, confidence, suspect}) -> Promise<year|null> (v2.5, below).
 // confirmCandidates(candidates, {clues, photo, signal, hidden, why, canFlip}) -> Promise<candidate|null|{flip:Blob}>
 //   resolves the chosen catalogue entry, null for "None of these", {flip: photo} when the user photographs the other
 //   side (v2.3: the main action while the value is not printed), rejects LoupeError('aborted') on Retake/Escape/abort.
@@ -135,5 +136,67 @@ export function confirmCandidates(candidates, { clues = {}, photo = null, signal
     });
     showPick();
     (root.querySelector('[data-cf=flip]') || root.querySelector('input[name=cf-pick]:checked') || root.querySelector('input[name=cf-pick]') || root.querySelector('[data-cf=none]')).focus();
+  });
+}
+
+/**
+ * v2.5 "Which year is it?" chips. The reader was not sure of the date (e.g. 2008 or 2003: a worn 8 looks like a 3).
+ * confirmYear({options, zoom, read}) -> Promise<string|null>   year the user tapped, or null for "Not sure".
+ * zoom: the close-up of the date (Blob) so the user can read it with their own eyes. Rejects LoupeError('aborted').
+ */
+export function confirmYear({ options = [], zoom = null, confidence = null, suspect = null, signal = null } = {}) {
+  return new Promise((resolve, reject) => {
+    const opts = options.filter((y) => /^\d{4}$/.test(y)).slice(0, 4);
+    const prevFocus = document.activeElement;
+    const zoomUrl = zoom instanceof Blob ? URL.createObjectURL(zoom) : null;
+    const root = document.createElement('div');
+    root.className = 'confirm';
+    root.innerHTML = `<div class="confirm-card cf-year" role="dialog" aria-modal="true" aria-labelledby="cy-title" aria-describedby="cy-desc">
+      <header class="confirm-bar">
+        <button type="button" class="btn ghost cf-back" data-cy="retake">${uiIcon('chevron-left')}Retake</button>
+        <h2 id="cy-title">Which year is it?</h2>
+      </header>
+      <div class="confirm-scroll">
+        <p class="cf-desc" id="cy-desc">The date is hard to read${confidence != null ? ` (${Math.round(confidence * 100)} % sure)` : ''}: ${esc(opts.join(' or '))}? ${suspect === 'sets_only' ? ' The first reading is a year that was only struck for collector sets, not for circulation.' : ''} Look at the coin and tap the year stamped on it. The price depends on it, so Loupe won't guess.</p>
+        ${zoomUrl ? `<figure class="cy-zoom"><img src="${zoomUrl}" alt="Close-up of the date on your coin"><figcaption>Close-up from your photo</figcaption></figure>` : ''}
+        <div class="cy-chips" role="group" aria-label="Year">
+          ${opts.map((y) => `<button type="button" class="btn cy-chip" data-year="${esc(y)}">${esc(y)}</button>`).join('')}
+          <button type="button" class="btn ghost cy-chip" data-cy="other">Other</button>
+        </div>
+        <form class="cy-other" data-cy-form hidden>
+          <label class="askbox"><span class="vh">Year on the coin</span><input name="year" inputmode="numeric" maxlength="4" pattern="\\d{4}" placeholder="Year on the coin" autocomplete="off"></label>
+          <button class="btn pri" type="submit">Use this year</button>
+        </form>
+      </div>
+      <footer class="confirm-foot">
+        <button type="button" class="btn ghost" data-cy="unsure">Not sure, keep both</button>
+      </footer>
+    </div>`;
+    document.body.appendChild(root);
+    document.body.classList.add('has-dialog');
+    const done = (fn, v) => {
+      signal?.removeEventListener?.('abort', onAbort);
+      document.removeEventListener('keydown', onKey, true);
+      root.remove();
+      document.body.classList.remove('has-dialog');
+      if (zoomUrl) URL.revokeObjectURL(zoomUrl);
+      try { prevFocus?.focus?.(); } catch {}
+      fn(v);
+    };
+    const onAbort = () => done(reject, new LoupeError('aborted'));
+    const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); onAbort(); } };
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+    document.addEventListener('keydown', onKey, true);
+    root.querySelector('[data-cy=retake]').addEventListener('click', onAbort);
+    root.querySelector('[data-cy=unsure]').addEventListener('click', () => done(resolve, null));
+    root.querySelectorAll('[data-year]').forEach((b) => b.addEventListener('click', () => done(resolve, b.dataset.year)));
+    const form = root.querySelector('[data-cy-form]');
+    root.querySelector('[data-cy=other]').addEventListener('click', () => { form.hidden = false; form.querySelector('input').focus(); });
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const y = String(form.querySelector('input').value || '').match(/^\s*(1[5-9]\d\d|20\d\d)\s*$/)?.[1];
+      if (y) done(resolve, y); else form.querySelector('input').setAttribute('aria-invalid', 'true');
+    });
+    (root.querySelector('[data-year]') || root.querySelector('[data-cy=unsure]')).focus();
   });
 }

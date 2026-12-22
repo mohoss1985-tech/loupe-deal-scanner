@@ -117,12 +117,13 @@ try {
   const face = N.faceValueInfo(euro20);
   T('20c euro face rule applies', face, { applies: true, value: 0.2, currency: 'EUR', text: '20 Euro Cents' });
   const pr = [{ grade: 'g', price: 0.2 }, { grade: 'vf', price: 0.2 }, { grade: 'xf', price: 0.2 }, { grade: 'au', price: 0.5 }, { grade: 'unc', price: 0.8 }];
-  T('20c VF = €0.20 face value', N.valueFromGrades(pr, 'vf', face, 'EUR'), { low: 0.2, mid: 0.2, high: 0.2, grade: 'vf', basis: 'face_value', face_only: true });
+  const pick = (v) => ({ low: v.low, mid: v.mid, high: v.high, grade: v.grade, basis: v.basis, face_only: v.face_only });
+  T('20c VF = €0.20 face value', pick(N.valueFromGrades(pr, 'vf', face, 'EUR')), { low: 0.2, mid: 0.2, high: 0.2, grade: 'vf', basis: 'face_value', face_only: true });
   T('20c no grade -> VF -> €0.20', N.valueFromGrades(pr, null, face, 'EUR').mid, 0.2);
-  T('20c UNC: Numista says more (0.80)', N.valueFromGrades(pr, 'unc', face, 'EUR'), { low: 0.5, mid: 0.8, high: 0.8, grade: 'unc', basis: 'numista', face_only: false });
+  T('20c UNC: Numista says more (0.80)', pick(N.valueFromGrades(pr, 'unc', face, 'EUR')), { low: 0.5, mid: 0.8, high: 0.8, grade: 'unc', basis: 'numista', face_only: false });
   T('20c no Numista prices -> face €0.20', N.valueFromGrades([], 'vf', face, 'EUR').mid, 0.2);
   T('Numista below face is floored at face', N.valueFromGrades([{ grade: 'vf', price: 0.1 }], 'vf', face, 'EUR').mid, 0.2);
-  T('face not compared across currencies', N.valueFromGrades([{ grade: 'vf', price: 0.22 }], 'vf', face, 'USD'), { low: 0.22, mid: 0.22, high: 0.22, grade: 'vf', basis: 'numista', face_only: false });
+  T('face not compared across currencies', pick(N.valueFromGrades([{ grade: 'vf', price: 0.22 }], 'vf', face, 'USD')), { low: 0.22, mid: 0.22, high: 0.22, grade: 'vf', basis: 'numista', face_only: false });
   T('€2 commemorative: no face rule', N.faceValueInfo({ ...euro20, object_type: { name: 'Circulating commemorative coins' } }).applies, false);
   T('demonetised coin: no face rule', N.faceValueInfo({ ...euro20, value: { numeric_value: 1, currency: { name: 'Mark' } }, demonetization: { is_demonetized: true } }).applies, false);
   T('no prices, no face -> null', N.valueFromGrades([], 'vf', null, 'EUR').mid, null);
@@ -167,6 +168,80 @@ try {
   T('comp stats drop outliers', N.compStats([1, 10, 11, 12, 13, 14, 100]), { n: 5, low: 11, median: 12, high: 13 });
 } catch (e) {
   fail('numis self-test crashed: ' + (e.stack || e.message));
+}
+
+// ---- v2.5 accuracy: year you can trust, face value for worn coins, explicit currency, one marker per piece ----
+try {
+  const N = await import(pathToFileURL(join(ROOT, 'src/lib/numis.js')).href);
+  const S = await import(pathToFileURL(join(ROOT, 'src/lib/schema.js')).href);
+  const SH = await import(pathToFileURL(join(ROOT, 'src/ui/sheet.js')).href);
+  const H = await import(pathToFileURL(join(ROOT, 'src/ui/hud.js')).href);
+  const T = (name, got, want) => (JSON.stringify(got) === JSON.stringify(want) ? ok(`v2.5: ${name}`) : fail(`v2.5: ${name}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`));
+  const face = { applies: true, value: 0.2, currency: 'EUR', text: '20 Euro Cents' };
+  // B. Mo's bug: France 20c 1st map, 2003 = BU-set issue only, UNC price only (Numista live 2026-12-22: €2.13 / $2.28)
+  const bu = [{ grade: 'unc', price: 2.13 }];
+  T('1st-map 2003 BU-set price, worn XF coin -> face €0.20', N.valueFromGrades(bu, 'xf', face, 'EUR', { set_issue: true }).mid, 0.2);
+  T('UNC-only price never prices a worn VF coin', N.valueFromGrades(bu, 'vf', face, 'EUR').basis, 'face_value');
+  T('set price used only when the user says "from a set"', N.valueFromGrades(bu, 'unc', face, 'EUR', { set_issue: true, from_set: true }).mid, 2.13);
+  T('common date with VF €0.30 -> still face value', N.valueFromGrades([{ grade: 'f', price: 0.3 }, { grade: 'vf', price: 0.3 }], 'vf', face, 'EUR').mid, 0.2);
+  const sc = N.valueFromGrades([{ grade: 'f', price: 4 }, { grade: 'vf', price: 6 }, { grade: 'xf', price: 9 }], 'vf', face, 'EUR');
+  T('scarce date (F/VF >= 3x face) -> Numista price, flagged', [sc.mid, sc.basis, sc.scarce, sc.price_grade], [6, 'numista', true, 'vf']);
+  T('isSetIssue BU set / Proof / plain', [N.isSetIssue({ comment: 'BU set' }), N.isSetIssue({ comment: 'Proof' }), N.isSetIssue({ comment: null })], [true, true, false]);
+  const frIssues = [{ year: 2002, comment: null }, { year: 2003, comment: 'BU set' }, { year: 2003, comment: 'Proof' }, { year: 2008, comment: null }, { year: 2008, comment: 'BU set' }];
+  T('France 20c 2003 exists only in sets', N.yearOnlyInSets(frIssues, '2003'), true);
+  T('France 20c 2008 circulated', N.yearOnlyInSets(frIssues, '2008'), false);
+  // A. year reading
+  T('confusable 2008 -> 2003', N.confusableYears('2008'), ['2003']);
+  const r1 = N.resolveYear([{ year: '2003', year_confidence: 0.7 }], { maxYear: 2027 });
+  T('one 70 % read of 2003 -> unsure, asks 2003 or 2008', [r1.sure, r1.options], [false, ['2003', '2008']]);
+  const r2 = N.resolveYear([{ year: '2003', year_confidence: 0.8 }, { year: '2008', year_confidence: 0.96 }], { maxYear: 2027 });
+  T('zoomed 96 % read beats a blurry 80 % frame read', [r2.year, r2.sure], ['2008', true]);
+  const r3 = N.resolveYear([{ year: '2003', year_confidence: 0.95 }, { year: '2008', year_confidence: 0.93 }], { maxYear: 2027 });
+  T('two confident reads disagree -> unsure, both offered', [r3.sure, r3.options], [false, ['2008', '2003']]);
+  const r4 = N.resolveYear([{ year: '2008', year_confidence: 0.95, year_alternatives: ['2003'] }], { maxYear: 2027 });
+  T('reader lists an alternative -> never sure', [r4.sure, r4.options], [false, ['2008', '2003']]);
+  const r5 = N.resolveYear([{ year: '2003', year_confidence: 0.95, year_alternatives: ['2008'] }, { year: '2003', year_confidence: 0.95 }], { maxYear: 2027 });
+  T('Mo fixture: frame 2003 (95 %, alt 2008) + crop 2003 -> unsure 2003/2008', [r5.sure, r5.options], [false, ['2003', '2008']]);
+  T('no year read -> none', N.resolveYear([{ year: '' }]).source, 'none');
+  T('year confidence missing -> not sure', N.resolveYear([{ year: '2008' }]).sure, false);
+  // D. dedupe: Mo's single coin had pins "1" and "2" on the same spot
+  const coinA = [300, 380, 600, 700], coinB = [305, 390, 610, 705];
+  T('IoU of near-identical boxes > 0.5', S.boxIoU(coinA, coinB) > 0.5, true);
+  T('two checks on one coin -> 1 marker', S.dedupeBoxes([{ box_2d: coinA }, { box_2d: coinB }]).length, 1);
+  T('small date box inside the coin stays its own pin', S.dedupeBoxes([{ box_2d: coinA }, { box_2d: [450, 450, 600, 650] }]).length, 2);
+  T('tray: same piece boxed twice -> 1 item', S.normalizeTray({ items: [{ guess: 'coin', box_2d: coinA }, { guess: 'coin', box_2d: coinB }, { guess: 'watch', box_2d: [50, 50, 250, 250] }] }).items.length, 2);
+  // C. currency: a EUR figure is printed with €, never $
+  const eur = H.uiMoney(0.2, 'EUR');
+  T('EUR 0.20 formats with € and 2 decimals', /€/.test(eur) && !/\$/.test(eur) && /0[.,]20/.test(eur), true);
+  const aEur = { engine: 'precise', currency: 'EUR', value_low: 0.2, value_mid: 0.2, value_high: 0.2, price_basis: 'face_value', face_value: { value: 0.2, currency: 'EUR' },
+    fx: { from: 'EUR', to: 'USD', rate: 1.07, source: 'ECB (frankfurter.dev)', date: '2026-12-22' }, ask: null };
+  const fxh = SH.fxNoteHtml(aEur);
+  T('conversion names the rate and source', /1 EUR = 1\.07 USD/.test(fxh) && /ECB/.test(fxh), true);
+  T('converted asking price is explained', /Your asking/.test(SH.fxNoteHtml({ ...aEur, ask: 4.67, ask_converted: { value: 5, currency: 'USD', rate: 1.07 } })), true);
+  // E. no "0 $": no asking price, worthless-to-flip, face value
+  const kn0 = SH.keyNumsHtml({ ...aEur, price_basis: 'catalogue', face_value: null, currency: 'USD', value_mid: 2.28, value_low: 2.28, value_high: 2.28 }, { max_pay: 0, open_with: 0 });
+  T('no asking + max 0 -> no "0 $"', /\b0\s?\$|\$\s?0\b(?![.,]\d)/.test(kn0.replace(/<[^>]+>/g, ' ')), false);
+  T('max 0 -> "Not worth flipping"', /Not worth flipping/.test(kn0), true);
+  const knNoAsk = SH.keyNumsHtml({ ...aEur, price_basis: 'catalogue', face_value: null, value_mid: 50, value_low: 40, value_high: 60 }, { max_pay: 20 });
+  T('no asking -> no "Pay up to"', /Pay up to/.test(knNoAsk), false);
+  T('face value -> "Pay no more than face value"', /Pay no more than face value/.test(SH.keyNumsHtml(aEur, { max_pay: 0 })), true);
+  // year-ambiguity UI
+  const yc = SH.yearCheckHtml({ ...aEur, value_mid: null, year_check: { options: ['2008', '2003'], same: false } });
+  T('unsure year -> chips 2008, 2003 + Other', [/data-year="2008"/.test(yc), /data-year="2003"/.test(yc), /data-year-other/.test(yc), /Price after you confirm/.test(yc)], [true, true, true, true]);
+  T('same price for both years is said', /Same price for 2008 and 2003/.test(SH.yearCheckHtml({ ...aEur, year_check: { options: ['2008', '2003'], same: true } })), true);
+  T('no year check -> no chips', SH.yearCheckHtml(aEur), '');
+  const rf = SH.readFieldsHtml({ fields: { year: { value: null, status: 'unsure', options: ['2008', '2003'] }, country: { value: 'France', status: 'read' } } });
+  T('read vs confirmed is labelled', /2008 or 2003\?/.test(rf) && /not sure, please confirm/.test(rf) && /read from the photo/.test(rf), true);
+  // static: the coin is re-read from a full-resolution crop, at temperature 0, cached by image hash
+  const pz = readFileSync(join(ROOT, 'src/engine/precise.js'), 'utf8'), wk = readFileSync(join(ROOT, 'worker/src/index.js'), 'utf8');
+  T('precise crops the coin from the full photo', /cropBox\(photos\[0\], clues\.item_box, \{ pad: 0\.08, min: 1024/.test(pz), true);
+  T('precise zooms the date when unsure', /mode: 'date'|readCrop\(d, 'date'\)/.test(pz), true);
+  T('worker reads at temperature 0', /temperature: 0, responseMimeType/.test(wk), true);
+  T('worker caches /identify by image hash', /sha256Hex\(\[IDENTIFY_VERSION/.test(wk), true);
+  T('worker prices in the coin currency', /priceCur = face\.applies && face\.currency \? face\.currency : currency/.test(wk), true);
+  T('sheet peek has no second "Add the asking price"', /Add the asking price for a verdict/.test(readFileSync(join(ROOT, 'src/ui/sheet.js'), 'utf8')), false);
+} catch (e) {
+  fail('v2.5 check crashed: ' + (e.stack || e.message));
 }
 
 // ---- demo verdicts match the spec table ----

@@ -3,9 +3,9 @@
 // face-value rule, eBay asking prices when configured) -> verdict (computeDeal in main.js).
 // v2.4: watches (no free catalogue) -> /market: real web prices, each with its source URL; the deal math uses that range.
 // Extra opts: confirm(candidates, {clues, photo}) -> Promise<candidate|null>   (null = "None of these")
-import { LoupeError, toB64, shrink, fetchJson, errorFromHttp } from '../lib/util.js';
+import { LoupeError, toB64, shrink, cropBox, fetchJson, errorFromHttp } from '../lib/util.js';
 import { normalize, stagePartial, normalizeTray } from '../lib/schema.js';
-import { valueFromGrades, gradeFromText, NUMISTA_GRADE_LABEL } from '../lib/numis.js';
+import { valueFromGrades, gradeFromText, NUMISTA_GRADE_LABEL, resolveYear, confusableYears, CIRCULATED_GRADES } from '../lib/numis.js';
 
 /** Deployed Worker. Update after `npx wrangler deploy` prints the URL. */
 export const PRECISE_API = 'https://loupe-api.mohoss1985.workers.dev';
@@ -77,17 +77,68 @@ export function createPreciseEngine(settings = {}) {
       let grade = clues.numista_grade || gradeFromText(clues.condition_grade, clues.condition_pct);
       let year = String(clues.year || '').match(/\d{4}/)?.[0] || '';
 
+      // 1b. v2.5 year you can trust. Tiny digits are the main misread (2008 read as 2003 on a 1024 px frame), so the coin
+      // is cropped from the FULL-resolution photo and read again, then the date itself is zoomed and read a third time;
+      // all reads must agree at >= 90 %. Still unsure -> the user taps the year (chips); Loupe never states a guessed year.
+      const readCrop = async (blob, mode) => {
+        try {
+          const r = await prCall('/identify', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
+            body: JSON.stringify({ mode, images: [{ mime: 'image/jpeg', data: await toB64(blob) }] }),
+          });
+          check();
+          return r?.read || null;
+        } catch (e) { if (e?.code === 'aborted') throw e; return null; } // a busy reader never blocks the scan
+      };
+      const confirmed = (y) => ({ year: y, sure: true, status: 'confirmed', confidence: 1, options: [y] });
+      let yearInfo = { year: year || null, sure: !!year, status: year ? 'read' : 'none', confidence: null, options: year ? [year] : [] };
+      let yearZoom = null;
+      const reads = [clues];
+      const askYear = async (info) => {
+        if (typeof opts.confirmYear !== 'function' || !info.options.length) return null;
+        const y = await opts.confirmYear({ options: info.options, zoom: yearZoom || photos[0] || null, confidence: info.confidence, suspect: info.suspect || null, signal });
+        check();
+        return /^\d{4}$/.test(String(y || '')) ? String(y) : null;
+      };
+      if (category === 'coin' || category === 'banknote') {
+        const given = String(opts.year || '').match(/^\d{4}$/)?.[0];
+        if (given) yearInfo = confirmed(given);
+        else {
+          if (clues.item_box && photos[0] instanceof Blob) {
+            try {
+              const coin = await cropBox(photos[0], clues.item_box, { pad: 0.08, min: 1024, max: 1600 });
+              const r2 = await readCrop(coin, 'read');
+              if (r2) {
+                reads.push(r2); yearZoom = coin;
+                for (const k of ['mint_mark', 'legend', 'country']) if (!clues[k] && r2[k]) clues[k] = r2[k];
+                // always zoom the date when it was located: models say "95 %" on blurry digits, so a closer look is the check
+                if (Array.isArray(r2.date_box) && r2.date_box.length === 4) {
+                  const d = await cropBox(coin, r2.date_box, { pad: 0.6, min: 768, max: 1200 });
+                  const r3 = await readCrop(d, 'date');
+                  if (r3) { reads.push(r3); yearZoom = d; }
+                }
+              }
+            } catch (e) { if (e?.code === 'aborted') throw e; }
+          }
+          const ri = resolveYear(reads);
+          yearInfo = ri.year ? { ...ri, status: ri.sure ? 'read' : 'unsure' } : { year: null, sure: false, status: 'none', confidence: 0, options: [] };
+          if (yearInfo.status === 'unsure') { const y = await askYear(yearInfo); if (y) yearInfo = confirmed(y); }
+        }
+        year = yearInfo.year || '';
+      }
+
       // 2. candidates: real catalogue entries only, filtered by every clue (country, year, metal, outline, size).
       // Exactly one fits -> exact match, no picker. Still ambiguous -> the picker, whose main action is "Flip the coin".
-      let chosen = null, candidates = [], hidden = false, exact = false, why = '';
+      let chosen = null, candidates = [], hidden = false, exact = false, why = '', candParams = null;
       for (let round = 0; round < 3 && (category === 'coin' || category === 'banknote') && (clues.search_query || clues.denomination); round++) {
         hidden = clues.denomination_visible === false;
         const q = hidden ? String(clues.search_query || clues.denomination).replace(/[\d.,]+/g, ' ').replace(/\s+/g, ' ').trim() : (clues.search_query || clues.denomination);
-        const cr = await prCall('/candidates?' + prQs({
+        candParams = {
           q, category, country: clues.country, year, hint: hidden ? clues.denomination : '', wide: hidden ? 1 : '',
           metal: clues.metal, edge: clues.edge, notches: clues.notches || '', size: clues.size_mm || '',
           value: !hidden && clues.face_value ? clues.face_value : '', cur: clues.face_currency,
-        }), { signal });
+        };
+        const cr = await prCall('/candidates?' + prQs(candParams), { signal });
         check();
         candidates = cr?.candidates || [];
         exact = !!cr?.exact && candidates.length > 0;
@@ -108,7 +159,11 @@ export function createPreciseEngine(settings = {}) {
           }
           if (!['coin', 'banknote'].includes(clues.category)) clues.category = category;
           grade = clues.numista_grade || grade;
-          year = String(clues.year || '').match(/\d{4}/)?.[0] || year;
+          if (yearInfo.status !== 'confirmed') {
+            const ri = resolveYear([...reads, clues]);
+            if (ri.year) yearInfo = { ...ri, status: ri.sure ? 'read' : 'unsure' };
+            year = yearInfo.year || year;
+          }
           continue;
         }
         chosen = pick || null;
@@ -142,13 +197,52 @@ export function createPreciseEngine(settings = {}) {
       const wantMarket = !chosen && (category === 'watch' || (category === 'other' && clues.issuer_or_maker));
       const marketQs = wantMarket ? prQs({
         kind: category, brand: clues.issuer_or_maker, model: clues.model, ref: clues.reference, caliber: clues.caliber, era: clues.era,
-        condition: clues.condition_grade, name: clues.name,
+        condition: clues.condition_grade, name: clues.name, currency,
       }) : '';
-      const [pr, comps, market] = await Promise.all([
-        chosen ? prCall('/prices?' + prQs({ type: chosen.id, year, currency }), { signal }) : Promise.resolve(null),
+      const fromSet = /\b(bu|b\.u\.|proof|set|coffret|fdc|uncirculated|unc|mint set)\b/i.test(opts.notes || '');
+      const priceOf = async (cand, yr) => {
+        if (!cand) return null;
+        const p = await prCall('/prices?' + prQs({ type: cand.id, year: yr, currency, set: fromSet ? 1 : '' }), { signal });
+        check();
+        if (!p) return null;
+        return { pr: p, v: valueFromGrades(p.prices, grade, p.face, p.currency, { set_issue: !!p.issue?.set, from_set: fromSet }), cand, yr };
+      };
+      const findExact = async (yr) => {
+        if (!candParams) return null;
+        const cr = await prCall('/candidates?' + prQs({ ...candParams, year: yr }), { signal });
+        check();
+        return cr?.exact && cr.candidates?.[0] ? cr.candidates[0] : null;
+      };
+      const sidePromise = Promise.all([
         compsQ ? prCall('/comps?' + prQs({ q: compsQ, kind: category, currency }), { signal }).catch(() => null) : Promise.resolve(null),
         marketQs ? prCall('/market?' + marketQs, { signal }).catch(() => null) : Promise.resolve(null),
       ]);
+      let P = chosen ? await priceOf(chosen, year) : null;
+      // A worn coin whose year was only struck for BU/Proof sets: the year is almost surely misread (France 20c: 2003
+      // exists only in sets, 2008 circulated). Ask, and never price the worn coin from a set issue.
+      if (P && P.pr.year_sets_only && yearInfo.status === 'read' && CIRCULATED_GRADES.includes(grade || 'vf') && !fromSet) {
+        const opts2 = [...new Set([year, ...(yearInfo.options || []), ...confusableYears(year)])].filter(Boolean);
+        yearInfo = { ...yearInfo, sure: false, status: 'unsure', suspect: 'sets_only', options: opts2.slice(0, 4) };
+        const y = await askYear(yearInfo);
+        if (y) {
+          yearInfo = confirmed(y);
+          if (y !== year) { year = y; const c = await findExact(y); chosen = c || chosen; P = c ? await priceOf(c, y) : null; exact = !!c && exact; }
+        }
+      }
+      // Still unsure: price only if every possible year gives the same value (and say so); else withhold the price.
+      let yearCheck = null;
+      if (yearInfo.status === 'unsure' && chosen) {
+        const results = [];
+        for (const y of yearInfo.options.slice(0, 3)) {
+          const c = y === year ? chosen : await findExact(y);
+          const r = !c ? null : (y === year && P ? P : await priceOf(c, y));
+          results.push({ year: y, title: c?.title || null, mid: r?.v?.mid ?? null, currency: r?.pr?.currency || null, sets_only: !!r?.pr?.year_sets_only });
+        }
+        const same = results.length > 0 && results.every((x) => x.mid != null && x.mid === results[0].mid && x.currency === results[0].currency);
+        yearCheck = { options: yearInfo.options, same, results, suspect: yearInfo.suspect || null };
+      }
+      const pr = P?.pr || null;
+      const [comps, market] = await sidePromise;
       check();
       const liveComps = comps && !comps.not_configured && comps.n != null ? comps : null;
 
@@ -157,16 +251,21 @@ export function createPreciseEngine(settings = {}) {
       let face = null;
       if (pr) {
         face = pr.face || null;
-        const v = valueFromGrades(pr.prices, grade, face, pr.currency);
-        if (v.mid != null) { low = v.low; mid = v.mid; high = v.high; basis = v.basis === 'face_value' ? 'face_value' : 'catalogue'; }
+        const v = P.v;
+        const withheld = yearCheck && !yearCheck.same;
+        if (v.mid != null && !withheld) { low = v.low; mid = v.mid; high = v.high; basis = v.basis === 'face_value' ? 'face_value' : 'catalogue'; }
         sources.push({ title: `Numista: ${pr.type?.title || chosen.title} (${pr.type?.issuer || chosen.issuer})`, url: pr.source?.url || chosen.url });
         if (basis === 'face_value') {
           const fv = prMoney(face.value, face.currency || currency);
-          summary = `Face value: ${fv}. Everyday circulation coin, worth its face value. Check the year and mint mark for rare issues.`;
-          hint = `Don't pay more than face value (${fv}).`;
+          summary = `Face value: ${fv}. Everyday circulation coin in a worn grade, worth its face value whatever the issue. Pay no more than face value.`;
+          hint = `Pay no more than face value (${fv}).`;
         } else if (basis === 'catalogue') {
-          summary = `Catalogue value at ${NUMISTA_GRADE_LABEL[v.grade] || v.grade}: ${prMoney(mid, pr.currency)} (Numista price guide, not a sale).`;
+          const pg = v.price_grade || v.grade;
+          summary = `Catalogue value at ${NUMISTA_GRADE_LABEL[pg] || pg}: ${prMoney(mid, pr.currency)} (Numista price guide, not a sale).${v.scarce ? ' Numista lists this date well above face value even worn: a scarcer year.' : ''}`;
+        } else if (withheld) {
+          summary = `The date reads ${yearInfo.options.join(' or ')}, and the value depends on it. Tap the year stamped on the coin to get the price.`;
         } else summary = 'Found in the catalogue, but Numista has no price for this issue yet.';
+        if (yearCheck?.same && mid != null) summary += ` Same value for ${yearInfo.options.join(' and ')}, so the unsure year doesn't change the price.`;
       }
       if (mid == null && liveComps && liveComps.n >= 5) {
         low = Math.round(liveComps.low * PRECISE_ASK_DISCOUNT * 100) / 100;
@@ -201,6 +300,31 @@ export function createPreciseEngine(settings = {}) {
           : (candidates.length ? 'You did not pick a catalogue match, so no price is shown. Try another photo of both sides.' : 'No catalogue match found. Try a sharper photo of both sides.');
       }
 
+      // v2.5 year text: a year is printed as fact only when sure (read >= 90 %, agreed) or confirmed by the user.
+      const yUnsure = yearInfo.status === 'unsure';
+      const yearText = yUnsure ? `${yearInfo.options.join(' or ')}?` : year;
+      if (category === 'coin' || category === 'banknote') {
+        const t = P?.cand || chosen;
+        // unsure year and the possible years are different types (1st vs 2nd map): name only what they share
+        const split = yUnsure && yearCheck && new Set(yearCheck.results.map((x) => x.title).filter(Boolean)).size > 1;
+        const title = t ? (split ? t.title.replace(/\s*\([^)]*\)\s*$/, '') : t.title) : '';
+        base.name = t ? `${title}, ${t.issuer}${!yUnsure && year ? ', ' + year : ''}` : (clues.name || 'Unidentified piece');
+        if (yUnsure) base.name = base.name.replace(new RegExp(`,?\\s*\\b(${yearInfo.options.join('|')})\\b`, 'g'), '');
+        base.year_or_period = yearText || (t?.min_year ? `${t.min_year}–${t.max_year ?? ''}` : null);
+        if (yUnsure && mid == null) base.photos_to_add = ['A sharp close-up of the date', ...(base.photos_to_add || [])];
+      }
+      // Currency: prices stay in the piece's own currency (EUR for euro coins). An asking price typed in the app currency
+      // is converted with the ECB rate the Worker sent, and the sheet shows that conversion.
+      const fx = pr?.fx || (mk && usedCur === (mk.currency || 'EUR') ? market.fx : null) || null;
+      let askConv = null;
+      const askCur = opts.ask_currency || currency;
+      if (nopts.ask != null && usedCur !== askCur && fx && fx.from === usedCur && fx.to === askCur && fx.rate > 0) {
+        askConv = { value: +nopts.ask, currency: askCur, rate: fx.rate, source: fx.source, date: fx.date };
+        nopts.ask = Math.round((+nopts.ask / fx.rate) * 100) / 100;
+      } else if (nopts.ask != null && usedCur !== askCur) {
+        askConv = { value: +nopts.ask, currency: askCur, rate: null }; // no rate: never compare across currencies
+        nopts.ask = null;
+      }
       const a = normalize({
         ...base,
         currency: usedCur,
@@ -208,12 +332,21 @@ export function createPreciseEngine(settings = {}) {
         summary, negotiation_hint: hint, sources,
       }, nopts);
       a.id = a1.id; a.at = a1.at;
-      a.price_basis = basis; // 'catalogue' | 'face_value' | 'asking_listings' | 'market_sold' | 'market_asking' | 'market_guide' | 'none'
+      a.price_basis = basis;
+      a.fx = fx;
+      a.ask_converted = askConv;
+      a.year_check = yUnsure ? { ...(yearCheck || { options: yearInfo.options, same: false }), confidence: yearInfo.confidence } : null;
+      // What came from the photo reader (read) vs confirmed by the user vs the catalogue match.
+      a.fields = (category === 'coin' || category === 'banknote') ? {
+        year: yearInfo.year || yUnsure ? { value: yUnsure ? null : year, status: yearInfo.status, confidence: yearInfo.confidence ?? null, options: yearInfo.options || [], suspect: yearInfo.suspect || null } : { value: null, status: 'none' },
+        country: { value: clues.country || null, status: 'read' },
+        denomination: { value: chosen ? chosen.title : clues.denomination || null, status: chosen ? (exact ? 'matched' : 'picked') : 'read' },
+      } : null; // 'catalogue' | 'face_value' | 'asking_listings' | 'market_sold' | 'market_asking' | 'market_guide' | 'none'
       a.market = market && !market.not_configured && (market.status === 'ok' || market.status === 'none') ? market : null;
       a.face_value = face && face.applies ? { value: face.value, currency: face.currency, text: face.text } : null;
-      a.catalogue = pr ? { ...pr.type, issue: pr.issue, checked_at: pr.checked_at, grade, exact, why } : null;
+      a.catalogue = pr ? { ...pr.type, issue: yUnsure ? null : pr.issue, checked_at: pr.checked_at, grade, exact, why } : null; // no issue year while the year is unsure
       a.match_exact = !!(chosen && exact);
-      a.grade_prices = pr ? { currency: pr.currency, prices: pr.prices, grade } : null;
+      a.grade_prices = pr ? { currency: pr.currency, prices: pr.prices, grade, price_grade: P?.v?.price_grade || null, set_issue: !!pr.issue?.set } : null;
       a.comps = liveComps;
       a.comps_status = comps?.not_configured ? 'not_configured' : (liveComps ? 'ok' : 'none');
       a.clues = { country: clues.country || null, denomination: clues.denomination || null, year: clues.year || null, legend: clues.legend || null, metal: clues.metal || null, edge: clues.edge || null, model: idr?.model || null };

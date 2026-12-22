@@ -11,7 +11,9 @@
 //         iPhone screenshot) -> exact match 20 Euro Cents France, 2008 issue, €0.20 (no picker);
 //         /identify on the Ruhla demo photo -> watch, Ruhla; /comps -> 501 not_configured until eBay keys exist.
 //   --only-fr   runs only the French 20c AI case (saves free Gemini quota); --no-ai skips every AI case.
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -19,7 +21,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
 const LOCAL = args.includes('--local');
 const ONLY_FR = args.includes('--only-fr');
-const { valueFromGrades } = await import(pathToFileURL(join(ROOT, 'src/lib/numis.js')).href);
+const { valueFromGrades, resolveYear, confusableYears } = await import(pathToFileURL(join(ROOT, 'src/lib/numis.js')).href);
 
 let call;
 if (LOCAL) {
@@ -110,39 +112,83 @@ if (!args.includes('--no-ai') && !ONLY_FR && picture && pictureBack) {
   }
 }
 
-// 4b. Mo's French 20 euro cent, 2008, national side only (Semeuse, Nordic gold, Spanish-flower outline): must be EXACT.
+// 4b. Mo's French 20 euro cent, 2008, national side only (Semeuse, Nordic gold, Spanish-flower outline).
+// v2.5: same flow as src/engine/precise.js: frame read -> coin re-read ('read') -> date zoom ('date', cropped with
+// macOS sips from the date_box) -> resolveYear. Must give 2008 (sure) or "2008 or 2003?" (unsure, confirm chips),
+// NEVER a confident 2003; price €0.20 either way (worn everyday coin = face value, never the 2003 BU-set price).
 if (!args.includes('--no-ai')) {
-  const b64 = readFileSync(join(ROOT, 'tools/fixtures/fr-20c-2008-national.jpg')).toString('base64');
+  const fixture = join(ROOT, 'tools/fixtures/fr-20c-2008-national.jpg');
+  const b64 = readFileSync(fixture).toString('base64');
   const id = await identify(b64, 'image/jpeg', 'coin');
   const cl = id.j?.clues || {};
-  // The fixture is cropped from a phone SCREENSHOT (the picker's ~170 px thumbnail): the last digit of the year is
-  // too blurred to tell 3 from 8 (gemini-3.6-flash and 3.5-flash-lite both read "2003"). On the phone's full photo
-  // Gemini read "2008" (the screenshot shows "We read: France, 2008"), so the catalogue steps use that year.
-  T('identify FR 20c national side (France, 200x, Nordic gold, Spanish flower)', id.status === 200 && cl.category === 'coin' && /france/i.test(cl.country || '') && /200[38]/.test(cl.year || '')
+  T('identify FR 20c national side (France, Nordic gold, Spanish flower)', id.status === 200 && cl.category === 'coin' && /france/i.test(cl.country || '')
     && cl.metal === 'nordic_gold' && (cl.edge === 'spanish_flower' || cl.notches === 7),
-    `${id.status} ${cl.name || id.j?.message || ''} · visible=${cl.denomination_visible} guess="${cl.denomination}" metal=${cl.metal} edge=${cl.edge} notches=${cl.notches} size=${cl.size_mm} · ${id.j?.model || ''}`);
+    `${id.status} ${cl.name || id.j?.message || ''} · year=${cl.year} (${cl.year_confidence}) alts=${JSON.stringify(cl.year_alternatives || [])} metal=${cl.metal} edge=${cl.edge} notches=${cl.notches} · ${id.j?.model || ''}${id.j?.cached ? ' (cached)' : ''}`);
   if (id.status === 200) {
-    // same parameters as src/engine/precise.js
+    const reads = [cl];
+    // pass 2: the fixture is already the coin crop, so the 'read' pass gets the same image
+    const r2 = await getJ('/identify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'read', images: [{ mime: 'image/jpeg', data: b64 }] }) });
+    const rd = r2.j?.read || null;
+    T('read pass answers', r2.status === 200 && rd && 'year' in rd, `${r2.status} year=${rd?.year} (${rd?.year_confidence}) alts=${JSON.stringify(rd?.year_alternatives || [])} date_box=${JSON.stringify(rd?.date_box)} · ${r2.j?.model || r2.j?.message || ''}`);
+    if (rd) reads.push(rd);
+    if (rd && Array.isArray(rd.date_box) && rd.date_box.length === 4) {
+      try {
+        const tmp = mkdtempSync(join(tmpdir(), 'loupe-'));
+        const [y0, x0, y1, x1] = rd.date_box.map((v) => Math.max(0, Math.min(1000, +v)) / 1000);
+        const W = 800, H = 800, pad = 0.6;
+        const h = Math.round((y1 - y0) * H * (1 + 2 * pad)), w = Math.round((x1 - x0) * W * (1 + 2 * pad));
+        const cy = Math.round(((y0 + y1) / 2) * H - H / 2), cx = Math.round(((x0 + x1) / 2) * W - W / 2);
+        const out = join(tmp, 'date.jpg');
+        execFileSync('sips', ['-c', String(Math.max(16, h)), String(Math.max(16, w)), '--cropOffset', String(Math.max(0, cy + H / 2 - h / 2)), String(Math.max(0, cx + W / 2 - w / 2)), fixture, '--out', out], { stdio: 'ignore' });
+        execFileSync('sips', ['-Z', '900', out], { stdio: 'ignore' });
+        const d64 = readFileSync(out).toString('base64');
+        const r3 = await getJ('/identify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'date', images: [{ mime: 'image/jpeg', data: d64 }] }) });
+        const rz = r3.j?.read || null;
+        console.log(`        date zoom: ${r3.status} year=${rz?.year} (${rz?.year_confidence}) alts=${JSON.stringify(rz?.year_alternatives || [])} · ${r3.j?.model || r3.j?.message || ''}`);
+        if (rz) reads.push(rz);
+      } catch (e) { console.log('        (date zoom skipped: ' + e.message + ')'); }
+    }
+    let yi = resolveYear(reads);
+    // same safety net as the app: a "sure" year that was only struck for BU/Proof sets, on a worn coin, is re-asked
+    if (yi.sure && ['g', 'vg', 'f', 'vf', 'xf'].includes(cl.numista_grade || 'vf')) {
+      const c0 = await getJ('/candidates?' + new URLSearchParams({ q: '20 euro cent', category: 'coin', country: cl.country || '', year: yi.year, value: '0.2', cur: 'EUR' }));
+      const t0 = c0.j?.candidates?.[0];
+      const p0 = t0 ? await getJ(`/prices?type=${t0.id}&year=${yi.year}&currency=EUR`) : null;
+      if (p0?.j?.year_sets_only) { yi = { ...yi, sure: false, options: [...new Set([yi.year, ...confusableYears(yi.year)])] }; console.log(`        ${yi.year} exists only in sets -> unsure, ask: ${yi.options.join(' or ')}`); }
+    }
+    T('FR 20c year: 2008, or unsure 2008/2003 (never a confident 2003)', (yi.sure && yi.year === '2008') || (!yi.sure && yi.options.includes('2008')),
+      `sure=${yi.sure} year=${yi.year} options=${JSON.stringify(yi.options)} conf=${yi.confidence}`);
+    T('FR 20c never a confident 2003', !(yi.sure && yi.year === '2003'));
+    // catalogue + price for every year still possible (the app asks the user first; here: all must give €0.20)
     const hidden = cl.denomination_visible === false;
     const q = hidden ? String(cl.search_query || cl.denomination || '').replace(/[\d.,]+/g, ' ').replace(/\s+/g, ' ').trim() : (cl.search_query || cl.denomination || '');
-    const read = String(cl.year || '').match(/\d{4}/)?.[0] || '';
-    const year = '2008';
-    if (read !== year) console.log(`        (year read from the screenshot crop: ${read}; using 2008, the year read on the phone's full photo)`);
-    const qs = new URLSearchParams({ q, category: 'coin', country: cl.country || '', year, hint: hidden ? (cl.denomination || '') : '', wide: hidden ? '1' : '',
-      metal: cl.metal || '', edge: cl.edge || '', notches: String(cl.notches || ''), size: String(cl.size_mm || ''), value: !hidden && cl.face_value ? String(cl.face_value) : '', cur: cl.face_currency || '' });
-    const cc = await getJ('/candidates?' + qs);
-    const t = cc.j?.candidates?.[0];
-    T('FR 20c -> exact match, no picker', cc.j?.exact === true && /^20 euro cents/i.test(t?.title || '') && /france/i.test(t?.issuer || '') && t.min_year <= 2008 && (t.max_year ?? 9999) >= 2008,
-      `exact=${cc.j?.exact} why="${cc.j?.why}" -> ${(cc.j?.candidates || []).map((x) => `${x.title} (${x.min_year}-${x.max_year}) ${x.match}`).join(' | ')}`);
-    T('FR 20c -> no copper coin offered', !(cc.j?.candidates || []).some((x) => /^(1|2|5) euro cents?\b/i.test(x.title)));
-    if (t) {
-      const p = await getJ(`/prices?type=${t.id}&year=${year}&currency=EUR`);
-      const v = valueFromGrades(p.j?.prices, cl.numista_grade, p.j?.face, p.j?.currency);
-      T('FR 20c source is the Numista type page', /^https:\/\/en\.numista\.com\/catalogue\/pieces\d+\.html$/.test(p.j?.source?.url || ''), p.j?.source?.url);
-      T('FR 20c -> 2008 issue priced €0.20', String(p.j?.issue?.year) === '2008' && v.mid === 0.2,
-        `issue=${JSON.stringify(p.j?.issue)} grade=${cl.numista_grade} prices=${JSON.stringify(p.j?.prices)} -> ${JSON.stringify(v)}`);
+    const years = yi.sure ? [yi.year] : yi.options.slice(0, 3);
+    const vals = [];
+    for (const year of years) {
+      const qs = new URLSearchParams({ q, category: 'coin', country: cl.country || '', year, hint: hidden ? (cl.denomination || '') : '', wide: hidden ? '1' : '',
+        metal: cl.metal || '', edge: cl.edge || '', notches: String(cl.notches || ''), size: String(cl.size_mm || ''), value: !hidden && cl.face_value ? String(cl.face_value) : '', cur: cl.face_currency || '' });
+      const cc = await getJ('/candidates?' + qs);
+      const t = cc.j?.candidates?.[0];
+      T(`FR 20c ${year} -> exact 20c France`, cc.j?.exact === true && /^20 euro cents/i.test(t?.title || '') && /france/i.test(t?.issuer || ''),
+        `exact=${cc.j?.exact} -> ${(cc.j?.candidates || []).map((x) => `${x.title} (${x.min_year}-${x.max_year})`).join(' | ')}`);
+      T(`FR 20c ${year} -> no copper coin offered`, !(cc.j?.candidates || []).some((x) => /^(1|2|5) euro cents?\b/i.test(x.title)));
+      if (!t) continue;
+      // asked in USD on purpose: the Worker must still price a euro coin in EUR (face rule) and add an explicit rate
+      const p = await getJ(`/prices?type=${t.id}&year=${year}&currency=USD`);
+      const v = valueFromGrades(p.j?.prices, cl.numista_grade, p.j?.face, p.j?.currency, { set_issue: !!p.j?.issue?.set });
+      vals.push(v.mid);
+      T(`FR 20c ${year} -> €0.20 in EUR (asked USD, fx noted)`, p.j?.currency === 'EUR' && v.mid === 0.2 && v.basis === 'face_value' && p.j?.fx?.to === 'USD' && p.j?.fx?.rate > 0,
+        `${t.title} issue=${JSON.stringify(p.j?.issue)} sets_only=${p.j?.year_sets_only} grade=${cl.numista_grade} cur=${p.j?.currency} fx=${JSON.stringify(p.j?.fx)} prices=${JSON.stringify(p.j?.prices)} -> ${v.mid} ${v.basis}`);
     }
+    T('FR 20c price identical for every possible year', vals.length > 0 && vals.every((x) => x === 0.2), JSON.stringify({ years, vals }));
   }
+}
+// 4c. regression of Mo's screen: type 101 (1st map), 2003 = BU set only -> a worn coin is face value, not $2.28
+{
+  const p = await getJ('/prices?type=101&year=2003&currency=USD');
+  const v = valueFromGrades(p.j?.prices, 'xf', p.j?.face, p.j?.currency, { set_issue: !!p.j?.issue?.set });
+  T('1st map 2003 (BU set only) worn -> €0.20, set issue flagged', p.j?.currency === 'EUR' && p.j?.year_sets_only === true && p.j?.issue?.set === true && v.mid === 0.2,
+    `issue=${JSON.stringify(p.j?.issue)} cur=${p.j?.currency} prices=${JSON.stringify(p.j?.prices)} -> ${v.mid} ${v.basis}`);
 }
 
 // 5. Ruhla demo photo
