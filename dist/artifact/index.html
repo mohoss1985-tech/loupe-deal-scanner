@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#1a0b0f">
-<meta name="version" content="2.1.0">
+<meta name="version" content="2.3.0">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23C9A24A%22 stroke-width=%222.5%22 stroke-linecap=%22round%22%3E%3Ccircle cx=%2211%22 cy=%2211%22 r=%227%22/%3E%3Cpath d=%22m20 20-4-4%22/%3E%3C/svg%3E">
 <title>Loupe: flea-market deal scanner</title>
 <meta name="description" content="Point your phone at a vintage watch, coin or banknote at a flea market. Loupe identifies it, checks originality and condition, estimates resale and tells you BUY, NEGOTIATE or PASS for the asking price.">
@@ -545,7 +545,9 @@ body.has-dialog{overflow:hidden}
 @media (hover:hover){.confirm-none:hover{background:rgb(255 255 255/.05);border-style:solid}}
 .cf-credit{margin-top:14px;font-size:13px;color:var(--mute)}
 .confirm-foot{flex:none;padding:12px 16px calc(12px + var(--safe-b));border-top:1px solid var(--line);background:var(--surface)}
-.cf-ok{width:100%;min-height:52px;font-size:17px}
+.confirm-foot.two{display:grid;grid-template-columns:1fr;gap:6px}
+.cf-ok,.cf-flip{width:100%;min-height:52px;font-size:17px}
+.confirm-foot.two .cf-ok{min-height:44px;font-size:16px}
 .cf-ok:disabled{opacity:.45}
 @media (min-width:960px){.confirm{place-items:center}.confirm-card{border-radius:var(--r-card);border-bottom:1px solid var(--glass-edge);max-height:88dvh}}
 @media (prefers-reduced-motion:reduce){.confirm-card{animation:fadeonly .12s linear both}}
@@ -556,6 +558,8 @@ body.has-dialog{overflow:hidden}
 .cat-id p{display:grid;gap:1px;margin-inline-start:4px}
 .cat-id b{font-size:17px;font-weight:600;line-height:1.3}
 .cat-id small{font-size:14px;color:var(--mute);line-height:1.35}
+.cat-exact{display:inline-flex;align-items:center;gap:4px;justify-self:start;margin-bottom:2px;padding:2px 8px 2px 6px;border-radius:999px;font-size:13px;font-weight:600;color:var(--ok-t);background:color-mix(in oklab,currentColor 14%,transparent)}
+.cat-exact svg.i{width:14px;height:14px}
 .face-value{margin:16px 0 4px;padding:14px 16px;border-radius:16px;border:1px solid var(--line)}
 .face-value.rules{border-color:var(--brass);background:color-mix(in oklab,var(--surface),var(--brass) 9%)}
 .fv-n{font-size:24px;line-height:1.2;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
@@ -1780,6 +1784,110 @@ function candidateScore(t, clues = {}) {
   return Math.max(0, Math.min(1, Math.round(s * 100) / 100));
 }
 
+/**
+ * Euro coin physical specs (ECB / Wikipedia "Euro coins" spec table, checked 2026-12-22). value in euro.
+ * 1c and 5c have a smooth edge, only the 2c has a groove; 10c and 50c have fine scallops; the 20c alone has the
+ * "Spanish flower" outline with 7 indents; €1 = silver ring + gold centre, €2 = gold ring + silver centre.
+ */
+const EURO_COIN_SPECS = [
+  { value: 0.01, metal: 'copper', edge: 'smooth', mm: 16.25 },
+  { value: 0.02, metal: 'copper', edge: 'groove', mm: 18.75 },
+  { value: 0.05, metal: 'copper', edge: 'smooth', mm: 21.25 },
+  { value: 0.1, metal: 'nordic_gold', edge: 'fine_scallops', mm: 19.75 },
+  { value: 0.2, metal: 'nordic_gold', edge: 'spanish_flower', mm: 22.25 },
+  { value: 0.5, metal: 'nordic_gold', edge: 'fine_scallops', mm: 24.25 },
+  { value: 1, metal: 'bimetal_gold_centre', edge: 'milled', mm: 23.25 },
+  { value: 2, metal: 'bimetal_silver_centre', edge: 'milled', mm: 25.75 },
+];
+const EURO_METAL_SETS = {
+  copper: [0.01, 0.02, 0.05], nordic_gold: [0.1, 0.2, 0.5],
+  bimetal_gold_centre: [1], bimetal_silver_centre: [2], bimetal: [1, 2],
+};
+// Only distinctive outlines narrow the set: a plain round outline is not evidence (scallops are easy to miss).
+const EURO_EDGE_SETS = { spanish_flower: [0.2], fine_scallops: [0.1, 0.5], groove: [0.02], milled: [1, 2] };
+const EURO_LABEL = { copper: 'copper colour', nordic_gold: 'Nordic gold colour', bimetal_gold_centre: 'two-tone, gold centre', bimetal_silver_centre: 'two-tone, silver centre', bimetal: 'two-tone',
+  spanish_flower: 'Spanish-flower outline (7 notches)', fine_scallops: 'finely scalloped edge', groove: 'grooved edge', milled: 'milled edge' };
+
+/** "20 Euro Cents (2nd map)" -> 0.2, "2 Euro" -> 2, "1 Euro Cent" -> 0.01, other titles -> null. */
+function euroValueFromTitle(title) {
+  const t = String(title ?? '').toLowerCase();
+  let m = t.match(/^(\d+)\s+euro\s+cents?\b/);
+  if (m) return +m[1] / 100;
+  m = t.match(/^(\d+)\s+euros?\b/);
+  return m ? +m[1] : null;
+}
+
+/** 0.2 -> "20 euro cent", 2 -> "2 euro" (the catalogue search string). */
+function euroValueQuery(v) {
+  return v < 1 ? `${Math.round(v * 100)} euro cent` : `${v} euro`;
+}
+
+/**
+ * Which euro face values fit the physical clues read from the photo?
+ * clues: {metal, edge, notches, size_mm}. -> {values:[...]|null, why:string}  (null = no usable clue or they conflict)
+ */
+function euroValuesFromPhysical(clues = {}) {
+  let metal = String(clues.metal ?? '').toLowerCase();
+  let edge = String(clues.edge ?? '').toLowerCase();
+  if (edge !== 'spanish_flower' && Number(clues.notches) === 7) edge = 'spanish_flower';
+  const sets = [], why = [];
+  if (EURO_METAL_SETS[metal]) { sets.push(EURO_METAL_SETS[metal]); why.push(EURO_LABEL[metal]); }
+  if (EURO_EDGE_SETS[edge]) { sets.push(EURO_EDGE_SETS[edge]); why.push(EURO_LABEL[edge]); }
+  if (!sets.length) return { values: null, why: '' };
+  let values = sets.reduce((acc, s) => acc.filter((v) => s.includes(v)));
+  if (!values.length) {
+    // Conflicting clues: the outline is the more distinctive one (a 20c's notches can't be misread as copper).
+    if (EURO_EDGE_SETS[edge] && edge !== 'milled') { values = EURO_EDGE_SETS[edge]; why.splice(0, why.length, EURO_LABEL[edge]); }
+    else return { values: null, why: '' };
+  }
+  const mm = Number(clues.size_mm);
+  if (values.length > 1 && Number.isFinite(mm) && mm > 10) {
+    const near = EURO_COIN_SPECS.filter((s) => values.includes(s.value)).sort((a, b) => Math.abs(a.mm - mm) - Math.abs(b.mm - mm));
+    if (near.length > 1 && Math.abs(near[0].mm - mm) <= 1 && Math.abs(near[1].mm - mm) > 1.5) { values = [near[0].value]; why.push(`about ${Math.round(mm)} mm`); }
+  }
+  return { values, why: why.join(' + ') };
+}
+
+/**
+ * Filter and re-rank catalogue hits with every clue, and decide if one of them is the exact match.
+ * types: Numista /types hits (raw or slim); clues: {q, country, year, values:[euro face values]|null, value_known, hidden,
+ *   issuer_matched (the search was already restricted to the issuer, so the country fits)}
+ * -> {list:[{type, score, conflicts:[], fits}], exact:boolean}
+ *  - a euro type whose face value is not in clues.values is dropped (never a copper coin for a gold one);
+ *  - a hit that conflicts with the country or year stays but is ranked "Weak";
+ *  - exact = the value is known, country and year were read, and exactly one standard-circulation hit fits them all.
+ */
+function rankCandidates(types, clues = {}) {
+  const allowed = Array.isArray(clues.values) && clues.values.length ? clues.values : null;
+  const country = String(clues.country ?? '').toLowerCase().trim();
+  const y = parseInt(String(clues.year ?? '').match(/\d{4}/)?.[0] || '', 10);
+  const issuerOf = (t) => String(t?.issuer?.name ?? t?.issuer ?? '').toLowerCase();
+  const otOf = (t) => String(t?.object_type?.name ?? t?.object_type ?? '');
+  const valueKnown = !!clues.value_known || (allowed?.length === 1);
+  const qt = nmTokens(clues.q);
+  const list = [];
+  for (const t of types || []) {
+    const ev = euroValueFromTitle(t?.title);
+    if (allowed && ev != null && !allowed.some((v) => Math.abs(v - ev) < 1e-9)) continue;
+    const conflicts = [];
+    if (country && !clues.issuer_matched && !issuerOf(t).includes(country)) conflicts.push('country');
+    if (Number.isFinite(y) && t?.min_year != null && (y < t.min_year || y > (t.max_year ?? t.min_year))) conflicts.push('year');
+    let score = candidateScore({ ...t, issuer: { name: issuerOf(t) }, object_type: { name: otOf(t) } }, clues);
+    if (conflicts.length) score = Math.min(score, 0.4);
+    else if (clues.hidden && !valueKnown) score = Math.min(score, 0.6); // value not printed nor deduced: never "Strong"
+    const tt = new Set(nmTokens(t?.title));
+    const qAll = qt.every((w) => tt.has(w)); // the read denomination is in the title
+    const fits = !conflicts.length && (!allowed || ev != null) && (!clues.value_known || qAll);
+    list.push({ type: t, score, conflicts, fits, standard: /^standard circulation/i.test(otOf(t)) });
+  }
+  list.sort((a, b) => (b.fits - a.fits) || (b.standard - a.standard) || (b.score - a.score));
+  let fit = list.filter((c) => c.fits);
+  if (fit.length > 1 && fit.some((c) => c.standard)) fit = fit.filter((c) => c.standard);
+  const exact = valueKnown && !!country && Number.isFinite(y) && fit.length === 1;
+  if (exact) { fit[0].score = Math.max(fit[0].score, 0.95); fit[0].exact = true; list.splice(list.indexOf(fit[0]), 1); list.unshift(fit[0]); }
+  return { list, exact };
+}
+
 /** Score -> the word shown beside the 5 dots in "Which one is it?". */
 function matchWord(score) {
   if (score >= 0.85) return 'Strong match';
@@ -2570,40 +2678,66 @@ function createPreciseEngine(settings = {}) {
       const currency = opts.currency || settings.currency || 'EUR';
       const nopts = { currency, engine: 'precise', ask: opts.ask ?? null, kind: opts.kind };
 
-      // 1. identify: Gemini reads text, date, country, denomination, maker, reference.
-      const imgs = [];
-      for (const b of (images || []).slice(0, 4)) {
-        const s = await shrink(b, 1024);
-        imgs.push({ mime: s.type || 'image/jpeg', data: await toB64(s) });
-      }
-      check();
-      const idr = await prCall('/identify', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
-        body: JSON.stringify({ images: imgs, kind: opts.kind && opts.kind !== 'auto' ? opts.kind : '', notes: opts.notes || '' }),
-      });
-      check();
-      if (idr?.not_configured) throw new LoupeError('network', idr.message || 'The Loupe server is not set up yet.');
-      const clues = idr?.clues || {};
+      // 1. identify: Gemini reads text, date, country, denomination, maker, reference, and the coin's physical clues.
+      let photos = (images || []).slice(0, 4);
+      const readPhotos = async (list) => {
+        const imgs = [];
+        for (const b of list.slice(0, 4)) {
+          const s = await shrink(b, 1024);
+          imgs.push({ mime: s.type || 'image/jpeg', data: await toB64(s) });
+        }
+        check();
+        const r = await prCall('/identify', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
+          body: JSON.stringify({ images: imgs, kind: opts.kind && opts.kind !== 'auto' ? opts.kind : '', notes: opts.notes || '' }),
+        });
+        check();
+        if (r?.not_configured) throw new LoupeError('network', r.message || 'The Loupe server is not set up yet.');
+        return r;
+      };
+      let idr = await readPhotos(photos);
+      let clues = idr?.clues || {};
       let category = ['coin', 'banknote', 'watch'].includes(clues.category) ? clues.category
         : (['coin', 'banknote', 'watch'].includes(opts.kind) ? opts.kind : 'other');
-      const grade = clues.numista_grade || gradeFromText(clues.condition_grade, clues.condition_pct);
-      const year = String(clues.year || '').match(/\d{4}/)?.[0] || '';
+      let grade = clues.numista_grade || gradeFromText(clues.condition_grade, clues.condition_pct);
+      let year = String(clues.year || '').match(/\d{4}/)?.[0] || '';
 
-      // 2. candidates: real catalogue entries only; the user picks one. Never price before confirmation.
-      let chosen = null, candidates = [], hidden = false;
-      if ((category === 'coin' || category === 'banknote') && (clues.search_query || clues.denomination)) {
-        // Value not printed on the visible side (e.g. German 10/20/50 cent share one design): search wide by unit,
-        // rank the guess first, and let the user pick among every value of that country and year.
+      // 2. candidates: real catalogue entries only, filtered by every clue (country, year, metal, outline, size).
+      // Exactly one fits -> exact match, no picker. Still ambiguous -> the picker, whose main action is "Flip the coin".
+      let chosen = null, candidates = [], hidden = false, exact = false, why = '';
+      for (let round = 0; round < 3 && (category === 'coin' || category === 'banknote') && (clues.search_query || clues.denomination); round++) {
         hidden = clues.denomination_visible === false;
         const q = hidden ? String(clues.search_query || clues.denomination).replace(/[\d.,]+/g, ' ').replace(/\s+/g, ' ').trim() : (clues.search_query || clues.denomination);
-        const cr = await prCall('/candidates?' + prQs({ q, category, country: clues.country, year, hint: hidden ? clues.denomination : '', wide: hidden ? 1 : '' }), { signal });
+        const cr = await prCall('/candidates?' + prQs({
+          q, category, country: clues.country, year, hint: hidden ? clues.denomination : '', wide: hidden ? 1 : '',
+          metal: clues.metal, edge: clues.edge, notches: clues.notches || '', size: clues.size_mm || '',
+          value: !hidden && clues.face_value ? clues.face_value : '', cur: clues.face_currency,
+        }), { signal });
         check();
         candidates = cr?.candidates || [];
-        if (candidates.length) {
-          if (typeof opts.confirm === 'function') chosen = await opts.confirm(candidates, { clues, photo: images?.[0] || null, hidden });
-          else chosen = !hidden && candidates[0].score >= 0.85 ? candidates[0] : null;
-          check();
+        exact = !!cr?.exact && candidates.length > 0;
+        why = cr?.why || '';
+        if (!candidates.length) break;
+        if (exact) { chosen = candidates[0]; break; }
+        if (typeof opts.confirm !== 'function') { chosen = !hidden && candidates[0].score >= 0.85 ? candidates[0] : null; break; }
+        const pick = await opts.confirm(candidates, { clues, photo: photos[0] || null, hidden, why, canFlip: category === 'coin' && round < 2 && photos.length < 4 });
+        check();
+        if (pick && pick.flip instanceof Blob) {
+          // Merge both photos: the reader sees the national side (country, year) and the value side together.
+          const prev = clues;
+          photos = [...photos, pick.flip].slice(0, 4);
+          idr = await readPhotos(photos);
+          clues = idr?.clues || {};
+          for (const k of ['country', 'year', 'metal', 'edge', 'notches', 'size_mm', 'mint_mark']) {
+            if ((clues[k] == null || clues[k] === '' || clues[k] === 'unknown' || clues[k] === 0) && prev[k]) clues[k] = prev[k];
+          }
+          if (!['coin', 'banknote'].includes(clues.category)) clues.category = category;
+          grade = clues.numista_grade || grade;
+          year = String(clues.year || '').match(/\d{4}/)?.[0] || year;
+          continue;
         }
+        chosen = pick || null;
+        break;
       }
 
       const base = {
@@ -2614,14 +2748,14 @@ function createPreciseEngine(settings = {}) {
         year_or_period: year || (chosen?.min_year ? `${chosen.min_year}–${chosen.max_year ?? ''}` : clues.era || null),
         reference: clues.reference || clues.model || null,
         confidence: chosen ? 'high' : (clues.confidence || 'low'),
-        confidence_pct: chosen ? Math.max(85, +clues.confidence_pct || 0) : (clues.confidence_pct ?? null),
+        confidence_pct: chosen ? Math.max(exact ? 95 : 85, +clues.confidence_pct || 0) : (clues.confidence_pct ?? null),
         item_box: clues.item_box,
         checks: clues.checks || [],
         condition_grade: NUMISTA_GRADE_LABEL[grade] || clues.condition_grade || null,
         condition_pct: clues.condition_pct ?? null,
         condition_notes: clues.condition_notes || [],
         authenticity_checks: clues.authenticity_checks || [],
-        photos_to_add: clues.photos_to_add || [],
+        photos_to_add: exact ? [] : (clues.photos_to_add || []),
       };
       const a1 = normalize(base, nopts);
       onStage('identify', stagePartial(a1, 'identify'));
@@ -2676,11 +2810,12 @@ function createPreciseEngine(settings = {}) {
       a.id = a1.id; a.at = a1.at;
       a.price_basis = basis; // 'catalogue' | 'face_value' | 'asking_listings' | 'none'
       a.face_value = face && face.applies ? { value: face.value, currency: face.currency, text: face.text } : null;
-      a.catalogue = pr ? { ...pr.type, issue: pr.issue, checked_at: pr.checked_at, grade } : null;
+      a.catalogue = pr ? { ...pr.type, issue: pr.issue, checked_at: pr.checked_at, grade, exact, why } : null;
+      a.match_exact = !!(chosen && exact);
       a.grade_prices = pr ? { currency: pr.currency, prices: pr.prices, grade } : null;
       a.comps = liveComps;
       a.comps_status = comps?.not_configured ? 'not_configured' : (liveComps ? 'ok' : 'none');
-      a.clues = { country: clues.country || null, denomination: clues.denomination || null, year: clues.year || null, legend: clues.legend || null, model: idr?.model || null };
+      a.clues = { country: clues.country || null, denomination: clues.denomination || null, year: clues.year || null, legend: clues.legend || null, metal: clues.metal || null, edge: clues.edge || null, model: idr?.model || null };
       onStage('resale', stagePartial(a, 'resale'));
       return a;
     },
@@ -3701,8 +3836,10 @@ function createHud(rootEl) {
 
 /* ---- src/ui/confirm.js ---- */
 // ui/confirm.js (Builder P, designed in v2.1). "Which one is it?" picker (research/04-ux-audit.md, Screen A).
-// confirmCandidates(candidates, {clues, photo, signal, hidden}) -> Promise<candidate|null>
-//   resolves the chosen catalogue entry, null for "None of these", rejects LoupeError('aborted') on Retake/Escape/abort.
+// confirmCandidates(candidates, {clues, photo, signal, hidden, why, canFlip}) -> Promise<candidate|null|{flip:Blob}>
+//   resolves the chosen catalogue entry, null for "None of these", {flip: photo} when the user photographs the other
+//   side (v2.3: the main action while the value is not printed), rejects LoupeError('aborted') on Retake/Escape/abort.
+//   The server already removed every entry that conflicts with a clue (metal, outline, year), so all rows can be it.
 // Layout: a compare strip (your photo beside the selected catalogue pictures), a radiogroup of matches with
 // 5-dot strength + word, a clear "None of these" row, and a sticky Confirm. Always on the dark camera glass.
 
@@ -3725,12 +3862,13 @@ function cfImgs(c, size) {
   return im(c.obverse_thumbnail, 'Obverse') + im(c.reverse_thumbnail, 'Reverse');
 }
 
-function confirmCandidates(candidates, { clues = {}, photo = null, signal = null, hidden = false } = {}) {
+function confirmCandidates(candidates, { clues = {}, photo = null, signal = null, hidden = false, why = '', canFlip = false } = {}) {
   return new Promise((resolve, reject) => {
     const list = (candidates || []).slice(0, 8);
     const prevFocus = document.activeElement;
     const photoUrl = photo instanceof Blob ? URL.createObjectURL(photo) : (typeof photo === 'string' ? photo : null);
     const read = [hidden ? '' : clues.denomination, clues.country, clues.year].filter(Boolean).join(', ');
+    const flip = !!canFlip && hidden;
     const pre = !hidden && list.length && list[0].score >= 0.9 && (list[1]?.score ?? 0) <= 0.5 ? 0 : -1;
     const close2 = list.length > 1 && Math.abs((list[0].score ?? 0) - (list[1].score ?? 0)) <= 0.1;
 
@@ -3753,9 +3891,9 @@ function confirmCandidates(candidates, { clues = {}, photo = null, signal = null
             <figcaption data-pick-cap>Catalogue<small>Nothing picked yet</small></figcaption>
           </figure>
         </div>
-        ${hidden ? `<p class="confirm-tip">${uiIcon('triangle-alert')}<span>The value isn't printed on this side. Compare the size and colour, or retake with the other side.</span></p>` : ''}
+        ${hidden ? `<p class="confirm-tip">${uiIcon('triangle-alert')}<span>The value isn't printed on this side${why ? ` (we see: ${esc(why)})` : ''}. ${flip ? `${list.length > 1 ? `It is one of these ${list.length}. ` : ''}Flip the coin and photograph the value side: Loupe combines both photos for the exact one.` : 'Compare the size and colour, or retake with the other side.'}</span></p>` : ''}
         ${close2 && !hidden ? `<p class="confirm-tip">${uiIcon('triangle-alert')}<span>Two matches are close. A photo of the other side makes it surer.</span></p>` : ''}
-        <p class="confirm-lbl" id="cf-lbl">Closest catalogue matches</p>
+        <p class="confirm-lbl" id="cf-lbl">${hidden ? 'Possible catalogue entries' : 'Closest catalogue matches'}</p>
         <div class="confirm-list" role="radiogroup" aria-labelledby="cf-lbl">
           ${list.map((c, i) => `<label class="confirm-row">
             <input class="vh" type="radio" name="cf-pick" value="${i}" ${i === pre ? 'checked' : ''}>
@@ -3774,8 +3912,10 @@ function confirmCandidates(candidates, { clues = {}, photo = null, signal = null
         </div>
         <p class="cf-credit">Catalogue data and pictures: <a href="https://en.numista.com/" target="_blank" rel="noopener">Numista</a> (CC BY-NC-SA).</p>
       </div>
-      <footer class="confirm-foot">
-        <button type="button" class="btn pri cf-ok" data-cf="ok" ${pre < 0 ? 'disabled' : ''}>Confirm match</button>
+      <footer class="confirm-foot${flip ? ' two' : ''}">
+        ${flip ? `<button type="button" class="btn pri cf-flip" data-cf="flip">${uiIcon('camera')}Flip the coin</button>
+        <input class="vh" type="file" accept="image/*" capture="environment" data-cf-file tabindex="-1" aria-hidden="true">` : ''}
+        <button type="button" class="btn ${flip ? 'ghost' : 'pri'} cf-ok" data-cf="ok" ${pre < 0 ? 'disabled' : ''}>Confirm match</button>
       </footer>
     </div>`;
     document.body.appendChild(root);
@@ -3822,13 +3962,16 @@ function confirmCandidates(candidates, { clues = {}, photo = null, signal = null
     root.querySelectorAll('input[name=cf-pick]').forEach((r) => r.addEventListener('change', showPick));
     root.querySelector('[data-cf=retake]').addEventListener('click', onAbort);
     root.querySelector('[data-cf=none]').addEventListener('click', () => done(resolve, null));
+    const fileIn = root.querySelector('[data-cf-file]');
+    root.querySelector('[data-cf=flip]')?.addEventListener('click', () => fileIn?.click());
+    fileIn?.addEventListener('change', () => { const f = fileIn.files?.[0]; if (f) done(resolve, { flip: f }); });
     okBtn.addEventListener('click', () => {
       const v = root.querySelector('input[name=cf-pick]:checked')?.value;
       if (v == null) return;
       done(resolve, list[+v]);
     });
     showPick();
-    (root.querySelector('input[name=cf-pick]:checked') || root.querySelector('input[name=cf-pick]') || root.querySelector('[data-cf=none]')).focus();
+    (root.querySelector('[data-cf=flip]') || root.querySelector('input[name=cf-pick]:checked') || root.querySelector('input[name=cf-pick]') || root.querySelector('[data-cf=none]')).focus();
   });
 }
 
@@ -3901,7 +4044,7 @@ function preciseHtml(a) {
     out.push(`<div class="cat-id">
       ${cat.obverse_thumbnail ? `<img src="${esc(cat.obverse_thumbnail)}" alt="Catalogue picture, obverse" width="64" height="64" loading="lazy" referrerpolicy="no-referrer">` : ''}
       ${cat.reverse_thumbnail ? `<img src="${esc(cat.reverse_thumbnail)}" alt="Catalogue picture, reverse" width="64" height="64" loading="lazy" referrerpolicy="no-referrer">` : ''}
-      <p><b>${esc(cat.title)}</b>${meta.map((m) => `<small>${esc(m)}</small>`).join('')}</p>
+      <p>${cat.exact ? `<span class="cat-exact">${uiIcon('check', 'b')}Exact match${issue?.year ? `, ${esc(issue.year)} issue` : ''}</span>` : ''}<b>${esc(cat.title)}</b>${meta.map((m) => `<small>${esc(m)}</small>`).join('')}${cat.exact && cat.why ? `<small>Told apart by: ${esc(cat.why)}</small>` : ''}</p>
     </div>`);
   }
   if (a.face_value && a.face_value.value != null) {
@@ -4202,7 +4345,7 @@ function sheetCurSymbol(cur) {
 
 
 /** Shown in Settings so a cached old build can be spotted (audit P0-4). Keep in step with index.html meta. */
-const LOUPE_VERSION = '2.1.0';
+const LOUPE_VERSION = '2.3.0';
 
 const SET_CURRENCIES = ['USD', 'EUR', 'GBP', 'CHF', 'CAD', 'AUD', 'JPY', 'AED', 'MAD'];
 const SET_MARKETS = [['Global', 'Global'], ['Europe', 'Europe'], ['US', 'United States'], ['UK', 'United Kingdom'], ['Middle East', 'Middle East'], ['Asia', 'Asia']];

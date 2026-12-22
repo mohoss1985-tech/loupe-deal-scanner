@@ -1,6 +1,8 @@
 // ui/confirm.js (Builder P, designed in v2.1). "Which one is it?" picker (research/04-ux-audit.md, Screen A).
-// confirmCandidates(candidates, {clues, photo, signal, hidden}) -> Promise<candidate|null>
-//   resolves the chosen catalogue entry, null for "None of these", rejects LoupeError('aborted') on Retake/Escape/abort.
+// confirmCandidates(candidates, {clues, photo, signal, hidden, why, canFlip}) -> Promise<candidate|null|{flip:Blob}>
+//   resolves the chosen catalogue entry, null for "None of these", {flip: photo} when the user photographs the other
+//   side (v2.3: the main action while the value is not printed), rejects LoupeError('aborted') on Retake/Escape/abort.
+//   The server already removed every entry that conflicts with a clue (metal, outline, year), so all rows can be it.
 // Layout: a compare strip (your photo beside the selected catalogue pictures), a radiogroup of matches with
 // 5-dot strength + word, a clear "None of these" row, and a sticky Confirm. Always on the dark camera glass.
 import { esc, LoupeError } from '../lib/util.js';
@@ -23,12 +25,13 @@ function cfImgs(c, size) {
   return im(c.obverse_thumbnail, 'Obverse') + im(c.reverse_thumbnail, 'Reverse');
 }
 
-export function confirmCandidates(candidates, { clues = {}, photo = null, signal = null, hidden = false } = {}) {
+export function confirmCandidates(candidates, { clues = {}, photo = null, signal = null, hidden = false, why = '', canFlip = false } = {}) {
   return new Promise((resolve, reject) => {
     const list = (candidates || []).slice(0, 8);
     const prevFocus = document.activeElement;
     const photoUrl = photo instanceof Blob ? URL.createObjectURL(photo) : (typeof photo === 'string' ? photo : null);
     const read = [hidden ? '' : clues.denomination, clues.country, clues.year].filter(Boolean).join(', ');
+    const flip = !!canFlip && hidden;
     const pre = !hidden && list.length && list[0].score >= 0.9 && (list[1]?.score ?? 0) <= 0.5 ? 0 : -1;
     const close2 = list.length > 1 && Math.abs((list[0].score ?? 0) - (list[1].score ?? 0)) <= 0.1;
 
@@ -51,9 +54,9 @@ export function confirmCandidates(candidates, { clues = {}, photo = null, signal
             <figcaption data-pick-cap>Catalogue<small>Nothing picked yet</small></figcaption>
           </figure>
         </div>
-        ${hidden ? `<p class="confirm-tip">${uiIcon('triangle-alert')}<span>The value isn't printed on this side. Compare the size and colour, or retake with the other side.</span></p>` : ''}
+        ${hidden ? `<p class="confirm-tip">${uiIcon('triangle-alert')}<span>The value isn't printed on this side${why ? ` (we see: ${esc(why)})` : ''}. ${flip ? `${list.length > 1 ? `It is one of these ${list.length}. ` : ''}Flip the coin and photograph the value side: Loupe combines both photos for the exact one.` : 'Compare the size and colour, or retake with the other side.'}</span></p>` : ''}
         ${close2 && !hidden ? `<p class="confirm-tip">${uiIcon('triangle-alert')}<span>Two matches are close. A photo of the other side makes it surer.</span></p>` : ''}
-        <p class="confirm-lbl" id="cf-lbl">Closest catalogue matches</p>
+        <p class="confirm-lbl" id="cf-lbl">${hidden ? 'Possible catalogue entries' : 'Closest catalogue matches'}</p>
         <div class="confirm-list" role="radiogroup" aria-labelledby="cf-lbl">
           ${list.map((c, i) => `<label class="confirm-row">
             <input class="vh" type="radio" name="cf-pick" value="${i}" ${i === pre ? 'checked' : ''}>
@@ -72,8 +75,10 @@ export function confirmCandidates(candidates, { clues = {}, photo = null, signal
         </div>
         <p class="cf-credit">Catalogue data and pictures: <a href="https://en.numista.com/" target="_blank" rel="noopener">Numista</a> (CC BY-NC-SA).</p>
       </div>
-      <footer class="confirm-foot">
-        <button type="button" class="btn pri cf-ok" data-cf="ok" ${pre < 0 ? 'disabled' : ''}>Confirm match</button>
+      <footer class="confirm-foot${flip ? ' two' : ''}">
+        ${flip ? `<button type="button" class="btn pri cf-flip" data-cf="flip">${uiIcon('camera')}Flip the coin</button>
+        <input class="vh" type="file" accept="image/*" capture="environment" data-cf-file tabindex="-1" aria-hidden="true">` : ''}
+        <button type="button" class="btn ${flip ? 'ghost' : 'pri'} cf-ok" data-cf="ok" ${pre < 0 ? 'disabled' : ''}>Confirm match</button>
       </footer>
     </div>`;
     document.body.appendChild(root);
@@ -120,12 +125,15 @@ export function confirmCandidates(candidates, { clues = {}, photo = null, signal
     root.querySelectorAll('input[name=cf-pick]').forEach((r) => r.addEventListener('change', showPick));
     root.querySelector('[data-cf=retake]').addEventListener('click', onAbort);
     root.querySelector('[data-cf=none]').addEventListener('click', () => done(resolve, null));
+    const fileIn = root.querySelector('[data-cf-file]');
+    root.querySelector('[data-cf=flip]')?.addEventListener('click', () => fileIn?.click());
+    fileIn?.addEventListener('change', () => { const f = fileIn.files?.[0]; if (f) done(resolve, { flip: f }); });
     okBtn.addEventListener('click', () => {
       const v = root.querySelector('input[name=cf-pick]:checked')?.value;
       if (v == null) return;
       done(resolve, list[+v]);
     });
     showPick();
-    (root.querySelector('input[name=cf-pick]:checked') || root.querySelector('input[name=cf-pick]') || root.querySelector('[data-cf=none]')).focus();
+    (root.querySelector('[data-cf=flip]') || root.querySelector('input[name=cf-pick]:checked') || root.querySelector('input[name=cf-pick]') || root.querySelector('[data-cf=none]')).focus();
   });
 }

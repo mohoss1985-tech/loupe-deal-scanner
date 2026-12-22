@@ -3,7 +3,7 @@
 // Secrets (wrangler secret put): NUMISTA_API_KEY, GEMINI_API_KEY, EBAY_CLIENT_ID, EBAY_CLIENT_SECRET (eBay optional).
 // Bindings (wrangler.toml, all optional so a missing one degrades instead of failing): CACHE (KV), LIMIT_API, LIMIT_AI (rate limit).
 import { NUMISTA_ISSUERS } from './issuers.js';
-import { faceValueInfo, candidateScore, matchWord, compStats, gradeFromText, NUMISTA_GRADES } from '../../src/lib/numis.js';
+import { faceValueInfo, matchWord, compStats, gradeFromText, NUMISTA_GRADES, euroValuesFromPhysical, euroValueQuery, rankCandidates } from '../../src/lib/numis.js';
 
 const NUMISTA = 'https://api.numista.com/v3';
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta';
@@ -119,8 +119,11 @@ function slimType(t) {
   };
 }
 
+const METALS = ['copper', 'nordic_gold', 'bimetal_gold_centre', 'bimetal_silver_centre', 'bimetal', 'silver', 'gold', 'other', 'unknown'];
+const EDGES = ['smooth', 'groove', 'fine_scallops', 'spanish_flower', 'milled', 'polygon', 'other', 'unknown'];
+
 async function handleCandidates(req, env, ctx, url) {
-  const q = (url.searchParams.get('q') || '').trim().slice(0, 120);
+  let q = (url.searchParams.get('q') || '').trim().slice(0, 120);
   let category = (url.searchParams.get('category') || 'coin').toLowerCase();
   if (category === 'note') category = 'banknote';
   if (!['coin', 'banknote', 'exonumia'].includes(category)) throw new HttpError(400, 'bad_request', 'category must be coin or banknote.');
@@ -129,9 +132,28 @@ async function handleCandidates(req, env, ctx, url) {
   const year = (url.searchParams.get('year') || '').match(/\d{4}/)?.[0] || '';
   const hint = (url.searchParams.get('hint') || '').trim().slice(0, 60); // guessed denomination when not printed
   const wide = url.searchParams.get('wide') === '1';
+  // Physical clues read from the photo (v2.3): metal colour, edge/outline, notches, size in mm (only with a reference).
+  const metal = METALS.includes(url.searchParams.get('metal')) ? url.searchParams.get('metal') : '';
+  const edge = EDGES.includes(url.searchParams.get('edge')) ? url.searchParams.get('edge') : '';
+  const notches = Math.max(0, Math.min(20, parseInt(url.searchParams.get('notches') || '0', 10) || 0));
+  const sizeMm = Math.max(0, Math.min(80, parseFloat(url.searchParams.get('size') || '0') || 0));
+  const visibleValue = parseFloat(url.searchParams.get('value') || ''); // printed face value in euro, when visible
+  const isEuro = /\beuro/i.test(q + ' ' + hint) || (url.searchParams.get('cur') || '').toUpperCase() === 'EUR';
+  const hidden = wide;
   const limit = wide ? 8 : 5;
   const issuer = resolveIssuer(country);
-  const key = `cand:v2:${category}:${q.toLowerCase()}:${issuer || country.toLowerCase()}:${year}:${hint.toLowerCase()}:${limit}`;
+
+  // Which euro values fit? A printed value wins; else deduce from metal + outline (+ size).
+  let values = null, why = '';
+  if (isEuro && category === 'coin') {
+    if (!hidden && Number.isFinite(visibleValue) && visibleValue > 0) values = [visibleValue];
+    else ({ values, why } = euroValuesFromPhysical({ metal, edge, notches, size_mm: sizeMm }));
+  }
+  if (hidden && values?.length === 1) q = euroValueQuery(values[0]); // deduced: search that exact denomination
+  else if (hidden && values?.length) q = values.every((v) => v < 1) ? 'euro cent' : 'euro';
+  const valueKnown = (!hidden && /\d/.test(q)) || values?.length === 1;
+
+  const key = `cand:v3:${category}:${q.toLowerCase()}:${issuer || country.toLowerCase()}:${year}:${hidden ? 'h' : ''}:${(values || []).join('/')}:${limit}`;
   const out = await cached(env, ctx, key, DAY, async () => {
     // Narrow first, then widen until something comes back (each try is one Numista call).
     const tries = [];
@@ -141,14 +163,21 @@ async function handleCandidates(req, env, ctx, url) {
     tries.push({});
     let types = [], used = {};
     for (const t of tries) {
-      const r = await numista(env, '/types', { q, category, count: 25, ...t });
+      const r = await numista(env, '/types', { q, category, count: 50, ...t });
       if (r?.types?.length) { types = r.types; used = t; break; }
     }
-    const clues = { q: hint || q, country, year };
-    const ranked = types.map((t) => ({ ...slimType(t), score: candidateScore(t, clues) }))
-      .sort((a, b) => b.score - a.score).slice(0, limit)
-      .map((c) => ({ ...c, match: matchWord(c.score) }));
-    return { candidates: ranked, query: { q, category, issuer: used.issuer || null, year: used.year || null }, source: { name: 'Numista', url: 'https://en.numista.com' }, checked_at: new Date().toISOString() };
+    const { list, exact } = rankCandidates(types, {
+      q: valueKnown ? q : (hint || q), country, year, values, value_known: valueKnown, hidden, issuer_matched: !!used.issuer,
+    });
+    const ranked = list.slice(0, exact ? 1 : limit).map((c) => ({
+      ...slimType(c.type), score: c.score, match: c.exact ? 'Exact match' : (c.conflicts.length ? 'Weak' : matchWord(c.score)),
+      fits: c.fits, conflicts: c.conflicts, exact: !!c.exact,
+    }));
+    return {
+      candidates: ranked, exact, values, why,
+      query: { q, category, issuer: used.issuer || null, year: used.year || null },
+      source: { name: 'Numista', url: 'https://en.numista.com' }, checked_at: new Date().toISOString(),
+    };
   });
   return json(req, out);
 }
@@ -220,6 +249,11 @@ const IDENTIFY_CLUES_SCHEMA = {
     face_currency: SCH_STR,
     year: SCH_STR,
     mint_mark: SCH_STR,
+    metal: { type: 'string', enum: METALS },
+    edge: { type: 'string', enum: EDGES },
+    notches: { type: 'integer' },
+    size_mm: { type: 'number' },
+    size_reference: SCH_STR,
     legend: SCH_STR,
     reference: SCH_STR,
     model: SCH_STR,
@@ -245,7 +279,7 @@ const IDENTIFY_CLUES_SCHEMA = {
     authenticity_checks: { type: 'array', items: SCH_STR },
     photos_to_add: { type: 'array', items: SCH_STR },
   },
-  required: ['category', 'name', 'search_query', 'confidence', 'checks', 'condition_grade'],
+  required: ['category', 'name', 'search_query', 'confidence', 'checks', 'condition_grade', 'metal', 'edge', 'notches'],
 };
 
 const TRAY_CLUES_SCHEMA = {
@@ -269,6 +303,11 @@ Coins and banknotes:
 - face_value: number in the main unit (20 euro cent -> 0.2). face_currency: ISO 4217 code if the currency is still in use (EUR, USD, GBP, CHF), else "".
 - year exactly as printed, mint_mark (e.g. "A", "D", "F"), legend: all text you can read, separated by " | ".
 - Euro coins: the common side shows the value and a map of Europe; the national side shows the country design, the 12 stars and the year. Read the country from the national side. If only the common side is visible, set country "" and ask for the other side in photos_to_add.
+- Physical clues (coins, always fill them, they decide the value when it is not printed):
+  metal = the colour of the metal: "copper" (reddish-brown), "nordic_gold" (yellow-gold, one colour), "bimetal_gold_centre" (silver-coloured ring, gold-coloured centre), "bimetal_silver_centre" (gold-coloured ring, silver-coloured centre), "silver", "gold", "other", or "unknown".
+  edge = the shape of the rim/outline as seen in the photo: "spanish_flower" (round with 7 evenly spaced notches or indents cut into the rim), "fine_scallops" (many small shallow scallops all round), "groove" (a groove along the edge, seen from the side), "milled" (reeded / milled ridges), "polygon" (straight sides), "smooth" (a plain circle), or "unknown". Look closely at the outline: count the notches in "notches" (0 if none).
+  size_mm: the diameter in mm ONLY if a ruler, another known coin or a known object is in the photo (say which in size_reference); else 0.
+  Euro facts: 1, 2 and 5 cent are copper (1c and 5c smooth edge, only the 2c has a groove); 10, 20 and 50 cent are Nordic gold: the 20 cent alone has the Spanish-flower outline with 7 notches, 10 cent (19.75 mm) and 50 cent (24.25 mm) have fine scallops; 1 euro = silver ring with gold centre, 2 euro = gold ring with silver centre. When the value is not printed, use these facts for your denomination guess, but still set denomination_visible false.
 - circulating: true if this is an everyday coin or note that is still legal tender today.
 - condition_grade: one of g, vg, f, vf, xf, au, unc, judged from wear on the high points; condition_pct 0-100.
 Watches: issuer_or_maker = brand, model, reference (case-back or dial numbers), caliber, era; condition_grade a short word.
@@ -288,15 +327,18 @@ Never give prices. summary: e.g. "6 watches / 1 to check".`;
 
 async function gemini(env, parts, schema) {
   if (!env.GEMINI_API_KEY) throw new HttpError(501, 'not_configured', 'Gemini key missing on the server.');
-  const chain = [...new Set([env.GEMINI_MODEL, ...GEMINI_CHAIN].filter(Boolean))];
+  // A busy (503) lite model usually answers a second later: one more pass over the lite models after a short pause.
+  const chain = [...new Set([env.GEMINI_MODEL, ...GEMINI_CHAIN].filter(Boolean)), ...GEMINI_CHAIN.filter((m) => /lite/.test(m))];
+  const firstPass = chain.length - GEMINI_CHAIN.filter((m) => /lite/.test(m)).length;
   let last = null;
   for (const [i, model] of chain.entries()) {
+    if (i === firstPass && last?.status !== 429) await new Promise((r) => setTimeout(r, 1200));
     const body = { contents: [{ role: 'user', parts }], generationConfig: { temperature: 0.1, responseMimeType: 'application/json', responseJsonSchema: schema } };
     let r;
     try {
       r = await fetch(`${GEMINI}/models/${encodeURIComponent(model)}:generateContent`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY }, body: JSON.stringify(body),
-        signal: AbortSignal.timeout(GEMINI_TIMEOUT_MS[i] ?? 15000),
+        signal: AbortSignal.timeout(GEMINI_TIMEOUT_MS[i] ?? 12000),
       });
     } catch { last = new HttpError(504, 'upstream', 'The photo reader is busy. Try again.'); continue; }
     if (r.ok) {

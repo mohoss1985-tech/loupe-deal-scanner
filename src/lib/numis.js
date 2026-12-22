@@ -153,6 +153,110 @@ export function candidateScore(t, clues = {}) {
   return Math.max(0, Math.min(1, Math.round(s * 100) / 100));
 }
 
+/**
+ * Euro coin physical specs (ECB / Wikipedia "Euro coins" spec table, checked 2026-12-22). value in euro.
+ * 1c and 5c have a smooth edge, only the 2c has a groove; 10c and 50c have fine scallops; the 20c alone has the
+ * "Spanish flower" outline with 7 indents; €1 = silver ring + gold centre, €2 = gold ring + silver centre.
+ */
+export const EURO_COIN_SPECS = [
+  { value: 0.01, metal: 'copper', edge: 'smooth', mm: 16.25 },
+  { value: 0.02, metal: 'copper', edge: 'groove', mm: 18.75 },
+  { value: 0.05, metal: 'copper', edge: 'smooth', mm: 21.25 },
+  { value: 0.1, metal: 'nordic_gold', edge: 'fine_scallops', mm: 19.75 },
+  { value: 0.2, metal: 'nordic_gold', edge: 'spanish_flower', mm: 22.25 },
+  { value: 0.5, metal: 'nordic_gold', edge: 'fine_scallops', mm: 24.25 },
+  { value: 1, metal: 'bimetal_gold_centre', edge: 'milled', mm: 23.25 },
+  { value: 2, metal: 'bimetal_silver_centre', edge: 'milled', mm: 25.75 },
+];
+const EURO_METAL_SETS = {
+  copper: [0.01, 0.02, 0.05], nordic_gold: [0.1, 0.2, 0.5],
+  bimetal_gold_centre: [1], bimetal_silver_centre: [2], bimetal: [1, 2],
+};
+// Only distinctive outlines narrow the set: a plain round outline is not evidence (scallops are easy to miss).
+const EURO_EDGE_SETS = { spanish_flower: [0.2], fine_scallops: [0.1, 0.5], groove: [0.02], milled: [1, 2] };
+const EURO_LABEL = { copper: 'copper colour', nordic_gold: 'Nordic gold colour', bimetal_gold_centre: 'two-tone, gold centre', bimetal_silver_centre: 'two-tone, silver centre', bimetal: 'two-tone',
+  spanish_flower: 'Spanish-flower outline (7 notches)', fine_scallops: 'finely scalloped edge', groove: 'grooved edge', milled: 'milled edge' };
+
+/** "20 Euro Cents (2nd map)" -> 0.2, "2 Euro" -> 2, "1 Euro Cent" -> 0.01, other titles -> null. */
+export function euroValueFromTitle(title) {
+  const t = String(title ?? '').toLowerCase();
+  let m = t.match(/^(\d+)\s+euro\s+cents?\b/);
+  if (m) return +m[1] / 100;
+  m = t.match(/^(\d+)\s+euros?\b/);
+  return m ? +m[1] : null;
+}
+
+/** 0.2 -> "20 euro cent", 2 -> "2 euro" (the catalogue search string). */
+export function euroValueQuery(v) {
+  return v < 1 ? `${Math.round(v * 100)} euro cent` : `${v} euro`;
+}
+
+/**
+ * Which euro face values fit the physical clues read from the photo?
+ * clues: {metal, edge, notches, size_mm}. -> {values:[...]|null, why:string}  (null = no usable clue or they conflict)
+ */
+export function euroValuesFromPhysical(clues = {}) {
+  let metal = String(clues.metal ?? '').toLowerCase();
+  let edge = String(clues.edge ?? '').toLowerCase();
+  if (edge !== 'spanish_flower' && Number(clues.notches) === 7) edge = 'spanish_flower';
+  const sets = [], why = [];
+  if (EURO_METAL_SETS[metal]) { sets.push(EURO_METAL_SETS[metal]); why.push(EURO_LABEL[metal]); }
+  if (EURO_EDGE_SETS[edge]) { sets.push(EURO_EDGE_SETS[edge]); why.push(EURO_LABEL[edge]); }
+  if (!sets.length) return { values: null, why: '' };
+  let values = sets.reduce((acc, s) => acc.filter((v) => s.includes(v)));
+  if (!values.length) {
+    // Conflicting clues: the outline is the more distinctive one (a 20c's notches can't be misread as copper).
+    if (EURO_EDGE_SETS[edge] && edge !== 'milled') { values = EURO_EDGE_SETS[edge]; why.splice(0, why.length, EURO_LABEL[edge]); }
+    else return { values: null, why: '' };
+  }
+  const mm = Number(clues.size_mm);
+  if (values.length > 1 && Number.isFinite(mm) && mm > 10) {
+    const near = EURO_COIN_SPECS.filter((s) => values.includes(s.value)).sort((a, b) => Math.abs(a.mm - mm) - Math.abs(b.mm - mm));
+    if (near.length > 1 && Math.abs(near[0].mm - mm) <= 1 && Math.abs(near[1].mm - mm) > 1.5) { values = [near[0].value]; why.push(`about ${Math.round(mm)} mm`); }
+  }
+  return { values, why: why.join(' + ') };
+}
+
+/**
+ * Filter and re-rank catalogue hits with every clue, and decide if one of them is the exact match.
+ * types: Numista /types hits (raw or slim); clues: {q, country, year, values:[euro face values]|null, value_known, hidden,
+ *   issuer_matched (the search was already restricted to the issuer, so the country fits)}
+ * -> {list:[{type, score, conflicts:[], fits}], exact:boolean}
+ *  - a euro type whose face value is not in clues.values is dropped (never a copper coin for a gold one);
+ *  - a hit that conflicts with the country or year stays but is ranked "Weak";
+ *  - exact = the value is known, country and year were read, and exactly one standard-circulation hit fits them all.
+ */
+export function rankCandidates(types, clues = {}) {
+  const allowed = Array.isArray(clues.values) && clues.values.length ? clues.values : null;
+  const country = String(clues.country ?? '').toLowerCase().trim();
+  const y = parseInt(String(clues.year ?? '').match(/\d{4}/)?.[0] || '', 10);
+  const issuerOf = (t) => String(t?.issuer?.name ?? t?.issuer ?? '').toLowerCase();
+  const otOf = (t) => String(t?.object_type?.name ?? t?.object_type ?? '');
+  const valueKnown = !!clues.value_known || (allowed?.length === 1);
+  const qt = nmTokens(clues.q);
+  const list = [];
+  for (const t of types || []) {
+    const ev = euroValueFromTitle(t?.title);
+    if (allowed && ev != null && !allowed.some((v) => Math.abs(v - ev) < 1e-9)) continue;
+    const conflicts = [];
+    if (country && !clues.issuer_matched && !issuerOf(t).includes(country)) conflicts.push('country');
+    if (Number.isFinite(y) && t?.min_year != null && (y < t.min_year || y > (t.max_year ?? t.min_year))) conflicts.push('year');
+    let score = candidateScore({ ...t, issuer: { name: issuerOf(t) }, object_type: { name: otOf(t) } }, clues);
+    if (conflicts.length) score = Math.min(score, 0.4);
+    else if (clues.hidden && !valueKnown) score = Math.min(score, 0.6); // value not printed nor deduced: never "Strong"
+    const tt = new Set(nmTokens(t?.title));
+    const qAll = qt.every((w) => tt.has(w)); // the read denomination is in the title
+    const fits = !conflicts.length && (!allowed || ev != null) && (!clues.value_known || qAll);
+    list.push({ type: t, score, conflicts, fits, standard: /^standard circulation/i.test(otOf(t)) });
+  }
+  list.sort((a, b) => (b.fits - a.fits) || (b.standard - a.standard) || (b.score - a.score));
+  let fit = list.filter((c) => c.fits);
+  if (fit.length > 1 && fit.some((c) => c.standard)) fit = fit.filter((c) => c.standard);
+  const exact = valueKnown && !!country && Number.isFinite(y) && fit.length === 1;
+  if (exact) { fit[0].score = Math.max(fit[0].score, 0.95); fit[0].exact = true; list.splice(list.indexOf(fit[0]), 1); list.unshift(fit[0]); }
+  return { list, exact };
+}
+
 /** Score -> the word shown beside the 5 dots in "Which one is it?". */
 export function matchWord(score) {
   if (score >= 0.85) return 'Strong match';

@@ -52,40 +52,66 @@ export function createPreciseEngine(settings = {}) {
       const currency = opts.currency || settings.currency || 'EUR';
       const nopts = { currency, engine: 'precise', ask: opts.ask ?? null, kind: opts.kind };
 
-      // 1. identify: Gemini reads text, date, country, denomination, maker, reference.
-      const imgs = [];
-      for (const b of (images || []).slice(0, 4)) {
-        const s = await shrink(b, 1024);
-        imgs.push({ mime: s.type || 'image/jpeg', data: await toB64(s) });
-      }
-      check();
-      const idr = await prCall('/identify', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
-        body: JSON.stringify({ images: imgs, kind: opts.kind && opts.kind !== 'auto' ? opts.kind : '', notes: opts.notes || '' }),
-      });
-      check();
-      if (idr?.not_configured) throw new LoupeError('network', idr.message || 'The Loupe server is not set up yet.');
-      const clues = idr?.clues || {};
+      // 1. identify: Gemini reads text, date, country, denomination, maker, reference, and the coin's physical clues.
+      let photos = (images || []).slice(0, 4);
+      const readPhotos = async (list) => {
+        const imgs = [];
+        for (const b of list.slice(0, 4)) {
+          const s = await shrink(b, 1024);
+          imgs.push({ mime: s.type || 'image/jpeg', data: await toB64(s) });
+        }
+        check();
+        const r = await prCall('/identify', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
+          body: JSON.stringify({ images: imgs, kind: opts.kind && opts.kind !== 'auto' ? opts.kind : '', notes: opts.notes || '' }),
+        });
+        check();
+        if (r?.not_configured) throw new LoupeError('network', r.message || 'The Loupe server is not set up yet.');
+        return r;
+      };
+      let idr = await readPhotos(photos);
+      let clues = idr?.clues || {};
       let category = ['coin', 'banknote', 'watch'].includes(clues.category) ? clues.category
         : (['coin', 'banknote', 'watch'].includes(opts.kind) ? opts.kind : 'other');
-      const grade = clues.numista_grade || gradeFromText(clues.condition_grade, clues.condition_pct);
-      const year = String(clues.year || '').match(/\d{4}/)?.[0] || '';
+      let grade = clues.numista_grade || gradeFromText(clues.condition_grade, clues.condition_pct);
+      let year = String(clues.year || '').match(/\d{4}/)?.[0] || '';
 
-      // 2. candidates: real catalogue entries only; the user picks one. Never price before confirmation.
-      let chosen = null, candidates = [], hidden = false;
-      if ((category === 'coin' || category === 'banknote') && (clues.search_query || clues.denomination)) {
-        // Value not printed on the visible side (e.g. German 10/20/50 cent share one design): search wide by unit,
-        // rank the guess first, and let the user pick among every value of that country and year.
+      // 2. candidates: real catalogue entries only, filtered by every clue (country, year, metal, outline, size).
+      // Exactly one fits -> exact match, no picker. Still ambiguous -> the picker, whose main action is "Flip the coin".
+      let chosen = null, candidates = [], hidden = false, exact = false, why = '';
+      for (let round = 0; round < 3 && (category === 'coin' || category === 'banknote') && (clues.search_query || clues.denomination); round++) {
         hidden = clues.denomination_visible === false;
         const q = hidden ? String(clues.search_query || clues.denomination).replace(/[\d.,]+/g, ' ').replace(/\s+/g, ' ').trim() : (clues.search_query || clues.denomination);
-        const cr = await prCall('/candidates?' + prQs({ q, category, country: clues.country, year, hint: hidden ? clues.denomination : '', wide: hidden ? 1 : '' }), { signal });
+        const cr = await prCall('/candidates?' + prQs({
+          q, category, country: clues.country, year, hint: hidden ? clues.denomination : '', wide: hidden ? 1 : '',
+          metal: clues.metal, edge: clues.edge, notches: clues.notches || '', size: clues.size_mm || '',
+          value: !hidden && clues.face_value ? clues.face_value : '', cur: clues.face_currency,
+        }), { signal });
         check();
         candidates = cr?.candidates || [];
-        if (candidates.length) {
-          if (typeof opts.confirm === 'function') chosen = await opts.confirm(candidates, { clues, photo: images?.[0] || null, hidden });
-          else chosen = !hidden && candidates[0].score >= 0.85 ? candidates[0] : null;
-          check();
+        exact = !!cr?.exact && candidates.length > 0;
+        why = cr?.why || '';
+        if (!candidates.length) break;
+        if (exact) { chosen = candidates[0]; break; }
+        if (typeof opts.confirm !== 'function') { chosen = !hidden && candidates[0].score >= 0.85 ? candidates[0] : null; break; }
+        const pick = await opts.confirm(candidates, { clues, photo: photos[0] || null, hidden, why, canFlip: category === 'coin' && round < 2 && photos.length < 4 });
+        check();
+        if (pick && pick.flip instanceof Blob) {
+          // Merge both photos: the reader sees the national side (country, year) and the value side together.
+          const prev = clues;
+          photos = [...photos, pick.flip].slice(0, 4);
+          idr = await readPhotos(photos);
+          clues = idr?.clues || {};
+          for (const k of ['country', 'year', 'metal', 'edge', 'notches', 'size_mm', 'mint_mark']) {
+            if ((clues[k] == null || clues[k] === '' || clues[k] === 'unknown' || clues[k] === 0) && prev[k]) clues[k] = prev[k];
+          }
+          if (!['coin', 'banknote'].includes(clues.category)) clues.category = category;
+          grade = clues.numista_grade || grade;
+          year = String(clues.year || '').match(/\d{4}/)?.[0] || year;
+          continue;
         }
+        chosen = pick || null;
+        break;
       }
 
       const base = {
@@ -96,14 +122,14 @@ export function createPreciseEngine(settings = {}) {
         year_or_period: year || (chosen?.min_year ? `${chosen.min_year}–${chosen.max_year ?? ''}` : clues.era || null),
         reference: clues.reference || clues.model || null,
         confidence: chosen ? 'high' : (clues.confidence || 'low'),
-        confidence_pct: chosen ? Math.max(85, +clues.confidence_pct || 0) : (clues.confidence_pct ?? null),
+        confidence_pct: chosen ? Math.max(exact ? 95 : 85, +clues.confidence_pct || 0) : (clues.confidence_pct ?? null),
         item_box: clues.item_box,
         checks: clues.checks || [],
         condition_grade: NUMISTA_GRADE_LABEL[grade] || clues.condition_grade || null,
         condition_pct: clues.condition_pct ?? null,
         condition_notes: clues.condition_notes || [],
         authenticity_checks: clues.authenticity_checks || [],
-        photos_to_add: clues.photos_to_add || [],
+        photos_to_add: exact ? [] : (clues.photos_to_add || []),
       };
       const a1 = normalize(base, nopts);
       onStage('identify', stagePartial(a1, 'identify'));
@@ -158,11 +184,12 @@ export function createPreciseEngine(settings = {}) {
       a.id = a1.id; a.at = a1.at;
       a.price_basis = basis; // 'catalogue' | 'face_value' | 'asking_listings' | 'none'
       a.face_value = face && face.applies ? { value: face.value, currency: face.currency, text: face.text } : null;
-      a.catalogue = pr ? { ...pr.type, issue: pr.issue, checked_at: pr.checked_at, grade } : null;
+      a.catalogue = pr ? { ...pr.type, issue: pr.issue, checked_at: pr.checked_at, grade, exact, why } : null;
+      a.match_exact = !!(chosen && exact);
       a.grade_prices = pr ? { currency: pr.currency, prices: pr.prices, grade } : null;
       a.comps = liveComps;
       a.comps_status = comps?.not_configured ? 'not_configured' : (liveComps ? 'ok' : 'none');
-      a.clues = { country: clues.country || null, denomination: clues.denomination || null, year: clues.year || null, legend: clues.legend || null, model: idr?.model || null };
+      a.clues = { country: clues.country || null, denomination: clues.denomination || null, year: clues.year || null, legend: clues.legend || null, metal: clues.metal || null, edge: clues.edge || null, model: idr?.model || null };
       onStage('resale', stagePartial(a, 'resale'));
       return a;
     },

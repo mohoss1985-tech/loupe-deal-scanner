@@ -529,7 +529,9 @@ body.has-dialog{overflow:hidden}
 @media (hover:hover){.confirm-none:hover{background:rgb(255 255 255/.05);border-style:solid}}
 .cf-credit{margin-top:14px;font-size:13px;color:var(--mute)}
 .confirm-foot{flex:none;padding:12px 16px calc(12px + var(--safe-b));border-top:1px solid var(--line);background:var(--surface)}
-.cf-ok{width:100%;min-height:52px;font-size:17px}
+.confirm-foot.two{display:grid;grid-template-columns:1fr;gap:6px}
+.cf-ok,.cf-flip{width:100%;min-height:52px;font-size:17px}
+.confirm-foot.two .cf-ok{min-height:44px;font-size:16px}
 .cf-ok:disabled{opacity:.45}
 @media (min-width:960px){.confirm{place-items:center}.confirm-card{border-radius:var(--r-card);border-bottom:1px solid var(--glass-edge);max-height:88dvh}}
 @media (prefers-reduced-motion:reduce){.confirm-card{animation:fadeonly .12s linear both}}
@@ -540,6 +542,8 @@ body.has-dialog{overflow:hidden}
 .cat-id p{display:grid;gap:1px;margin-inline-start:4px}
 .cat-id b{font-size:17px;font-weight:600;line-height:1.3}
 .cat-id small{font-size:14px;color:var(--mute);line-height:1.35}
+.cat-exact{display:inline-flex;align-items:center;gap:4px;justify-self:start;margin-bottom:2px;padding:2px 8px 2px 6px;border-radius:999px;font-size:13px;font-weight:600;color:var(--ok-t);background:color-mix(in oklab,currentColor 14%,transparent)}
+.cat-exact svg.i{width:14px;height:14px}
 .face-value{margin:16px 0 4px;padding:14px 16px;border-radius:16px;border:1px solid var(--line)}
 .face-value.rules{border-color:var(--brass);background:color-mix(in oklab,var(--surface),var(--brass) 9%)}
 .fv-n{font-size:24px;line-height:1.2;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:-.01em}

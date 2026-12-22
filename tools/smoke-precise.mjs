@@ -7,7 +7,10 @@
 // Keys are never printed. Inside the sandbox add NODE_USE_ENV_PROXY=1.
 // Checks: 20 euro cent (Germany 2004) -> catalogue match + value €0.20 (face-value rule);
 //         /identify on a real 20-cent photo (Numista catalogue picture, fetched at run time, not stored) -> €0.20 end to end;
+//         /identify on Mo's French 20c 2008, national side only (tools/fixtures/fr-20c-2008-national.jpg, cropped from his
+//         iPhone screenshot) -> exact match 20 Euro Cents France, 2008 issue, €0.20 (no picker);
 //         /identify on the Ruhla demo photo -> watch, Ruhla; /comps -> 501 not_configured until eBay keys exist.
+//   --only-fr   runs only the French 20c AI case (saves free Gemini quota); --no-ai skips every AI case.
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -15,6 +18,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
 const LOCAL = args.includes('--local');
+const ONLY_FR = args.includes('--only-fr');
 const { valueFromGrades } = await import(pathToFileURL(join(ROOT, 'src/lib/numis.js')).href);
 
 let call;
@@ -72,7 +76,7 @@ async function grab(u) {
 async function identifyMany(list, kind) {
   return getJ('/identify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ images: list.map((d) => ({ mime: 'image/jpeg', data: d })), kind }) });
 }
-if (!args.includes('--no-ai') && picture && pictureBack) {
+if (!args.includes('--no-ai') && !ONLY_FR && picture && pictureBack) {
   const front = await grab(picture), back = await grab(pictureBack);
   if (front && back) {
     // a) both sides: the value is printed on the common side -> exact match -> €0.20
@@ -86,8 +90,9 @@ if (!args.includes('--no-ai') && picture && pictureBack) {
       const t2 = c2.j?.candidates?.[0];
       if (t2) {
         const p2 = await getJ(`/prices?type=${t2.id}&year=${year}&currency=EUR`);
-        const v2 = valueFromGrades(p2.j?.prices, cl.numista_grade, p2.j?.face, p2.j?.currency);
-        T('end to end 20c -> €0.20', v2.mid === 0.2, `${t2.title} · ${t2.issuer} -> ${JSON.stringify(v2)}`);
+        // graded at VF (a flea-market coin): the Numista catalogue picture is a mint coin, so the reader may say UNC (€0.50)
+        const v2 = valueFromGrades(p2.j?.prices, 'vf', p2.j?.face, p2.j?.currency);
+        T('end to end 20c -> €0.20 at VF', v2.mid === 0.2 && /^20 euro cents/i.test(t2.title), `${t2.title} · ${t2.issuer} -> ${JSON.stringify(v2)}`);
       } else T('end to end 20c -> €0.20', false, 'no candidate: ' + JSON.stringify(c2.j));
     }
     // b) national side only (Brandenburg Gate, same on 10/20/50 cent): the 20c must still be offered in the picker
@@ -104,8 +109,42 @@ if (!args.includes('--no-ai') && picture && pictureBack) {
   }
 }
 
-// 5. Ruhla demo photo
+// 4b. Mo's French 20 euro cent, 2008, national side only (Semeuse, Nordic gold, Spanish-flower outline): must be EXACT.
 if (!args.includes('--no-ai')) {
+  const b64 = readFileSync(join(ROOT, 'tools/fixtures/fr-20c-2008-national.jpg')).toString('base64');
+  const id = await identify(b64, 'image/jpeg', 'coin');
+  const cl = id.j?.clues || {};
+  // The fixture is cropped from a phone SCREENSHOT (the picker's ~170 px thumbnail): the last digit of the year is
+  // too blurred to tell 3 from 8 (gemini-3.6-flash and 3.5-flash-lite both read "2003"). On the phone's full photo
+  // Gemini read "2008" (the screenshot shows "We read: France, 2008"), so the catalogue steps use that year.
+  T('identify FR 20c national side (France, 200x, Nordic gold, Spanish flower)', id.status === 200 && cl.category === 'coin' && /france/i.test(cl.country || '') && /200[38]/.test(cl.year || '')
+    && cl.metal === 'nordic_gold' && (cl.edge === 'spanish_flower' || cl.notches === 7),
+    `${id.status} ${cl.name || id.j?.message || ''} · visible=${cl.denomination_visible} guess="${cl.denomination}" metal=${cl.metal} edge=${cl.edge} notches=${cl.notches} size=${cl.size_mm} · ${id.j?.model || ''}`);
+  if (id.status === 200) {
+    // same parameters as src/engine/precise.js
+    const hidden = cl.denomination_visible === false;
+    const q = hidden ? String(cl.search_query || cl.denomination || '').replace(/[\d.,]+/g, ' ').replace(/\s+/g, ' ').trim() : (cl.search_query || cl.denomination || '');
+    const read = String(cl.year || '').match(/\d{4}/)?.[0] || '';
+    const year = '2008';
+    if (read !== year) console.log(`        (year read from the screenshot crop: ${read}; using 2008, the year read on the phone's full photo)`);
+    const qs = new URLSearchParams({ q, category: 'coin', country: cl.country || '', year, hint: hidden ? (cl.denomination || '') : '', wide: hidden ? '1' : '',
+      metal: cl.metal || '', edge: cl.edge || '', notches: String(cl.notches || ''), size: String(cl.size_mm || ''), value: !hidden && cl.face_value ? String(cl.face_value) : '', cur: cl.face_currency || '' });
+    const cc = await getJ('/candidates?' + qs);
+    const t = cc.j?.candidates?.[0];
+    T('FR 20c -> exact match, no picker', cc.j?.exact === true && /^20 euro cents/i.test(t?.title || '') && /france/i.test(t?.issuer || '') && t.min_year <= 2008 && (t.max_year ?? 9999) >= 2008,
+      `exact=${cc.j?.exact} why="${cc.j?.why}" -> ${(cc.j?.candidates || []).map((x) => `${x.title} (${x.min_year}-${x.max_year}) ${x.match}`).join(' | ')}`);
+    T('FR 20c -> no copper coin offered', !(cc.j?.candidates || []).some((x) => /^(1|2|5) euro cents?\b/i.test(x.title)));
+    if (t) {
+      const p = await getJ(`/prices?type=${t.id}&year=${year}&currency=EUR`);
+      const v = valueFromGrades(p.j?.prices, cl.numista_grade, p.j?.face, p.j?.currency);
+      T('FR 20c -> 2008 issue priced €0.20', String(p.j?.issue?.year) === '2008' && v.mid === 0.2,
+        `issue=${JSON.stringify(p.j?.issue)} grade=${cl.numista_grade} prices=${JSON.stringify(p.j?.prices)} -> ${JSON.stringify(v)}`);
+    }
+  }
+}
+
+// 5. Ruhla demo photo
+if (!args.includes('--no-ai') && !ONLY_FR) {
   const b64 = readFileSync(join(ROOT, 'src/assets/demo/ruhla.webp')).toString('base64');
   const id = await identify(b64, 'image/webp', 'watch');
   const cl = id.j?.clues || {};

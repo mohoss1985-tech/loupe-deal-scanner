@@ -132,6 +132,38 @@ try {
   const clues = { q: '20 euro cent', country: 'Germany', year: '2004' };
   T('Germany 20c ranks above Austria', N.candidateScore(de, clues) > N.candidateScore(at, clues), true);
   T('Germany 20c is a strong match', N.matchWord(N.candidateScore(de, clues)), 'Strong match');
+  // v2.3 exact match from physical clues (Mo's French 20c, 2008, national side only)
+  T('euro value from title 20c', N.euroValueFromTitle('20 Euro Cents (2nd map)'), 0.2);
+  T('euro value from title 1c', N.euroValueFromTitle('1 Euro Cent'), 0.01);
+  T('euro value from title 2 euro', N.euroValueFromTitle('2 Euro (Semeuse)'), 2);
+  T('non-euro title -> null', N.euroValueFromTitle('5 Francs'), null);
+  T('Nordic gold + Spanish flower = 20c', N.euroValuesFromPhysical({ metal: 'nordic_gold', edge: 'spanish_flower' }).values, [0.2]);
+  T('7 notches alone = 20c', N.euroValuesFromPhysical({ metal: 'unknown', edge: 'unknown', notches: 7 }).values, [0.2]);
+  T('Nordic gold + scallops = 10c or 50c', N.euroValuesFromPhysical({ metal: 'nordic_gold', edge: 'fine_scallops' }).values, [0.1, 0.5]);
+  T('scallops + 24 mm = 50c', N.euroValuesFromPhysical({ metal: 'nordic_gold', edge: 'fine_scallops', size_mm: 24 }).values, [0.5]);
+  T('copper + groove = 2c', N.euroValuesFromPhysical({ metal: 'copper', edge: 'groove' }).values, [0.02]);
+  T('copper smooth = 1c/2c/5c (round outline is no proof)', N.euroValuesFromPhysical({ metal: 'copper', edge: 'smooth' }).values, [0.01, 0.02, 0.05]);
+  T('copper + Spanish flower conflict -> outline wins', N.euroValuesFromPhysical({ metal: 'copper', edge: 'spanish_flower' }).values, [0.2]);
+  T('gold centre bimetal = €1', N.euroValuesFromPhysical({ metal: 'bimetal_gold_centre' }).values, [1]);
+  T('no clue -> null', N.euroValuesFromPhysical({ metal: 'unknown', edge: 'smooth' }).values, null);
+  const fr = (title, min, max, ot = 'Standard circulation coins') => ({ title, issuer: { name: 'France' }, min_year: min, max_year: max, object_type: { name: ot } });
+  const frTypes = [fr('10 Euro Cents (2nd map)', 2007, 2023), fr('1 Euro Cent', 1999, 2026), fr('2 Euro Cents', 1999, 2026), fr('5 Euro Cents', 1999, 2026),
+    fr('20 Euro Cents (2nd map)', 2007, 2023), fr('50 Euro Cents (2nd map)', 2007, 2023), fr('20 Euro Cents (1st map)', 1999, 2006)];
+  const v20 = N.euroValuesFromPhysical({ metal: 'nordic_gold', edge: 'spanish_flower' }).values;
+  const r20 = N.rankCandidates(frTypes, { q: '20 euro cent', country: 'France', year: '2008', values: v20, hidden: true, issuer_matched: true });
+  T('FR 2008 gold + flower -> exact', r20.exact, true);
+  T('FR exact is 20c 2nd map', r20.list[0].type.title, '20 Euro Cents (2nd map)');
+  T('no copper coin left for a gold coin', r20.list.some((c) => /^(1|2|5) Euro Cents?$/.test(c.type.title)), false);
+  const r1050 = N.rankCandidates(frTypes, { q: 'euro cent', country: 'France', year: '2008', values: [0.1, 0.5], hidden: true, issuer_matched: true });
+  T('10c/50c without size -> not exact', r1050.exact, false);
+  T('10c/50c -> only the 2 possible', r1050.list.filter((c) => c.fits).map((c) => c.type.title).sort(), ['10 Euro Cents (2nd map)', '50 Euro Cents (2nd map)']);
+  T('ambiguous -> never "Strong"', r1050.list.every((c) => N.matchWord(c.score) !== 'Strong match'), true);
+  const rOld = N.rankCandidates(frTypes, { q: 'euro cent', country: 'France', year: '2008', values: null, hidden: true, issuer_matched: true });
+  T('no physical clue -> no exact, nothing Strong', !rOld.exact && rOld.list.every((c) => N.matchWord(c.score) !== 'Strong match'), true);
+  const rDe = N.rankCandidates([de, { ...de, title: '20 Euro Cents (2nd map)', min_year: 2007, max_year: 2025 }, at], { q: '20 euro cent', country: 'Germany', year: '2004', values: [0.2], value_known: true });
+  T('German 20c both sides -> exact 1st map', rDe.exact && rDe.list[0].type.title === '20 Euro Cents (1st map)' && /germany/i.test(rDe.list[0].type.issuer.name), true);
+  const notes = [{ title: '10 Mark', issuer: { name: 'Germany, Democratic Republic' }, min_year: 1971, max_year: 1971, object_type: { name: 'Standard banknote' } }];
+  T('banknotes: no euro filter, still listed', N.rankCandidates(notes, { q: '10 mark', country: 'Germany', year: '1971', values: null }).list.length, 1);
   T('comp stats drop outliers', N.compStats([1, 10, 11, 12, 13, 14, 100]), { n: 5, low: 11, median: 12, high: 13 });
 } catch (e) {
   fail('numis self-test crashed: ' + (e.stack || e.message));
