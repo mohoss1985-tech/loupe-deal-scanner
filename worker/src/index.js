@@ -236,9 +236,9 @@ async function handlePrices(req, env, ctx, url) {
   const mint = (url.searchParams.get('mint') || '').trim().slice(0, 4);
   const currency = (url.searchParams.get('currency') || 'EUR').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 3) || 'EUR';
 
-  const type = await cached(env, ctx, `type:v2:${typeId}`, 7 * DAY, () => numista(env, `/types/${typeId}`));
+  const type = await cached(env, ctx, `type:v2:${typeId}`, DAY, () => numista(env, `/types/${typeId}`));
   if (!type) throw new HttpError(404, 'not_found', 'No such catalogue entry.');
-  const issuesRaw = await cached(env, ctx, `issues:v2:${typeId}`, 7 * DAY, async () => {
+  const issuesRaw = await cached(env, ctx, `issues:v2:${typeId}`, DAY, async () => {
     const r = await numista(env, `/types/${typeId}/issues`);
     return r ? { list: r } : { list: [] };
   });
@@ -259,7 +259,7 @@ async function handlePrices(req, env, ctx, url) {
   const priceCur = face.applies && face.currency ? face.currency : currency;
   let prices = [], pricesAt = null;
   if (issue) {
-    const p = await cached(env, ctx, `price:v2:${typeId}:${issue.id}:${priceCur}`, 2 * DAY, async () => {
+    const p = await cached(env, ctx, `price:v2:${typeId}:${issue.id}:${priceCur}`, DAY, async () => {
       const r = await numista(env, `/types/${typeId}/issues/${issue.id}/prices`, { currency: priceCur });
       return r || { prices: [] };
     });
