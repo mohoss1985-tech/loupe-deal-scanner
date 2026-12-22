@@ -60,4 +60,4 @@ Source: Claude artifact https://claude.ai/artifact/PpFNnFhDxGusSK2VRq4ZXR (singl
 - [x] Monthly counters for Numista and Tavily, with a clear message when used up. Evidence: 5 tests in `tools/check.mjs`
 - [x] Every v2.5 rule still holds (year confirmation, face value, own currency, no "0 $"): the v2.5 tests pass unchanged
 - [x] 3 watches and 3 coins run through the new code, before and after: see the delivery card
-- [ ] Worker deployed, merged and released (owner's step)
+- [x] Worker deployed, merged and released. Evidence: live smoke, all 30 passed (delivery card)
