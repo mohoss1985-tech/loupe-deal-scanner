@@ -54,6 +54,17 @@ python3 -m http.server -d docs 8080   # then open http://localhost:8080/?demo=1
 ```
 The camera needs HTTPS or localhost.
 
+## Run it on your iPhone
+
+The `ios/` folder holds a native SwiftUI shell (iOS 17+, iPhone, portrait) that opens the live Loupe page full screen, with the camera, photo upload, an offline screen with Retry, and other links opening in Safari. It loads the live page, so it updates by itself.
+
+1. Install Xcode on a Mac and open `ios/Loupe.xcodeproj`.
+2. **Signing & Capabilities:** pick your Team (a free Apple ID works) and set a unique bundle ID if `com.mohoss1985.loupe` is taken.
+3. Plug in the iPhone, turn on Developer Mode, select it as the run destination, and press ▶.
+4. The first time, on the iPhone: **Settings › General › VPN & Device Management**, trust the developer profile. Allow the camera when Loupe asks.
+
+With a free Apple ID, the install lasts 7 days; press ▶ again to renew it.
+
 ## Project structure
 
 ```
@@ -66,6 +77,7 @@ design/         moodboard
 DESIGN_SPEC.md  design spec; GOAL.md goals
 screenshots/    curated screenshots
 deliveries/     delivery card
+ios/            native iPhone app (Xcode project, SwiftUI + WKWebView)
 v1/             original prototype
 ```
 
