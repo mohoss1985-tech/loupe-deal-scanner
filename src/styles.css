@@ -575,3 +575,27 @@ body.has-dialog{overflow:hidden}
 .comps a span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .comps a small{display:block;font-size:13px;color:var(--mute)}
 .comps a svg.i{color:var(--brass-ink)}
+
+/* ---------------- price source under the price tag (v2.4) ---------------- */
+.psrc{margin:2px 0 10px;padding:10px 0 0;border-top:1px solid var(--line);font-size:14px;line-height:1.4}
+.psrc p{margin:0}
+.psrc>p:first-child{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;font-weight:500}
+.psrc a{display:inline-flex;align-items:center;gap:4px;min-height:32px;overflow-wrap:anywhere}
+.psrc svg.i,.ps-list svg.i,.ps-search svg.i{width:14px;height:14px;flex:none}
+.ps-k{font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--mute)}
+.ps-meta{margin-top:2px;font-size:13px;color:var(--mute)}
+.ps-when{white-space:nowrap}
+.ps-list{list-style:none;margin:6px 0 4px;padding:0;display:grid;gap:2px}
+.ps-list a{display:flex;align-items:center;gap:8px;min-height:44px;padding:0 4px;border-radius:var(--r-row);color:var(--ink);text-decoration:none}
+.ps-list a:hover{background:color-mix(in oklab,transparent,var(--brass) 10%)}
+.ps-list a>svg.i{margin-inline-start:auto;color:var(--brass-ink)}
+.ps-list b{min-width:64px;font-weight:600}
+.ps-site{min-width:0;color:var(--mute);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ps-list.full .ps-site{white-space:normal}
+.ps-list.full .ps-site small{display:block;font-size:13px;color:var(--mute);opacity:.85;overflow-wrap:anywhere}
+.ps-kind{flex:none;padding:1px 8px;border-radius:var(--r-chip);font-size:12px;font-weight:600;border:1px solid var(--line);color:var(--mute)}
+.ps-kind.sold{background:var(--brass);border-color:var(--brass);color:var(--on-brass)}
+.ps-search{display:flex;flex-wrap:wrap;align-items:center;gap:2px 12px;margin-top:4px;font-size:14px}
+.ps-all{min-height:32px;padding:0;border:0;background:none;color:var(--brass-ink);font-size:13px;font-weight:600;text-decoration:underline;text-underline-offset:2px;cursor:pointer}
+.grades caption a{display:inline-flex;align-items:center;gap:3px}
+.grades caption svg.i{width:13px;height:13px}

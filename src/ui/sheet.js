@@ -51,8 +51,60 @@ export function basisLineHtml(a) {
   else if (pb === 'none') { tone = 'mute'; icon = 'circle-help'; text = 'No price found yet'; }
   else if (pb === 'sold_listings') { tone = 'ok'; icon = 'circle-check'; text = `From ${a.sources?.length || 'live'} web source${a.sources?.length === 1 ? '' : 's'}`; }
   else if (pb === 'model_estimate') text = 'Model estimate, no live prices';
+  else if (pb === 'market_sold') { tone = 'ok'; icon = 'circle-check'; text = `From ${a.market?.n ?? ''} sold results on the web`; }
+  else if (pb === 'market_asking') { tone = 'ok'; icon = 'circle-check'; text = `From ${a.market?.n ?? ''} web prices (asking), lowered 15 %`; }
+  else if (pb === 'market_guide') { tone = 'ok'; icon = 'circle-check'; text = 'From a web price guide, not sales'; }
   if (!text) return '';
   return `<p class="basisline ${tone}">${uiIcon(icon, 'b')}<span>${esc(text)}</span></p>`;
+}
+
+
+const SHEET_KIND_WORD = { sold: 'sold', asking: 'asking', guide: 'guide', search: 'search' };
+function sheetDay(t) { return t ? String(t).slice(0, 10) : ''; }
+function sheetExt(url, label, cls = '') {
+  return `<a href="${esc(url)}" target="_blank" rel="noopener"${cls ? ` class="${cls}"` : ''}>${esc(label)}${uiIcon('external')}</a>`;
+}
+
+/** One short line naming the price basis, used in "How we got" (deal math) and the share text. */
+export function priceSourceLabel(a) {
+  const pb = a?.price_basis, m = a?.market;
+  if (pb === 'catalogue') return `Numista catalogue guide, grade ${String(a.grade_prices?.grade || a.catalogue?.grade || '').toUpperCase() || '—'}`;
+  if (pb === 'face_value') return 'Face value (legal tender)';
+  if (pb === 'asking_listings') return `${a.comps?.n ?? ''} eBay asking prices, lowered 15 %`;
+  if (pb === 'market_sold') return `${m?.n} sold results found on the web (median)`;
+  if (pb === 'market_asking') return `${m?.n} web prices incl. asking, lowered 15 %`;
+  if (pb === 'market_guide') return 'Web price guide (not sales)';
+  if (pb === 'sold_listings') return 'Live web sources';
+  return 'Model estimate';
+}
+
+/** "Source: … ↗" right under the price tag (v2.4). Every price says where it comes from, with a link and the date. */
+export function priceSourceHtml(a) {
+  if (!a || a.engine !== 'precise') return '';
+  const cat = a.catalogue, m = a.market, pb = a.price_basis;
+  const day = sheetDay(cat?.checked_at || m?.checked_at || a.comps?.checked_at);
+  const when = day ? `<span class="ps-when">checked ${esc(day)}</span>` : '';
+  if ((pb === 'catalogue' || pb === 'face_value') && cat?.url) {
+    const what = pb === 'face_value' ? 'Face value (legal tender)' : 'Catalogue guide';
+    return `<div class="psrc" data-src="numista"><p><span class="ps-k">Source</span>${sheetExt(cat.url, `Numista · ${cat.title}`)}</p>
+      <p class="ps-meta">${esc(what)}${pb === 'catalogue' ? ', not a sale' : ''} · ${when}</p></div>`;
+  }
+  if (pb === 'asking_listings' && a.comps?.source?.url) {
+    return `<div class="psrc"><p><span class="ps-k">Source</span>${sheetExt(a.comps.source.url, `eBay · ${a.comps.n} live listings`)}</p><p class="ps-meta">Asking prices, not sold · ${when}</p></div>`;
+  }
+  if (m && m.status === 'ok' && m.sources?.length) {
+    const top = m.sources.slice(0, 3);
+    return `<div class="psrc" data-src="market"><p><span class="ps-k">Source</span><span>${esc(m.basis_label || 'web prices')}</span></p>
+      <ul class="ps-list">${top.map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener"><b class="num">${esc(uiMoney(s.price, s.currency))}</b><span class="ps-kind ${esc(s.kind)}">${esc(SHEET_KIND_WORD[s.kind] || s.kind)}</span><span class="ps-site">${esc(s.site || s.title)}${s.date ? ` · ${esc(s.date)}` : ''}</span>${uiIcon('external')}</a></li>`).join('')}</ul>
+      <p class="ps-meta">${m.sources.length > 3 ? `<button type="button" class="ps-all" data-act="allsources">See all ${m.sources.length} sources</button> · ` : ''}${m.fx_note ? `${esc(m.fx_note)} · ` : ''}${when}</p></div>`;
+  }
+  if (m && m.status !== 'ok') {
+    const links = (m.search_links || []).slice(0, 3);
+    return `<div class="psrc none" data-src="market-none"><p><span class="ps-k">Source</span><span>No live prices found</span></p>
+      ${links.length ? `<p class="ps-search">Check it yourself: ${links.map((l) => sheetExt(l.url, l.site === 'eBay' ? 'eBay sold' : l.site)).join(' ')}</p>` : ''}
+      <p class="ps-meta">${when}</p></div>`;
+  }
+  return '';
 }
 
 /** Precise engine block: face value, Numista prices by grade, eBay listings or the "coming soon" note. Empty for other engines. */
@@ -78,24 +130,37 @@ export function preciseHtml(a) {
   }
   if (gp?.prices?.length) {
     out.push(`<table class="grades">
-      <caption>Price by grade <span>Numista price guide, ${esc(gp.currency)}</span></caption>
+      <caption>Price by grade <span>${cat?.url ? `Source: ${sheetExt(cat.url, 'Numista')}` : 'Numista price guide'}, ${esc(gp.currency)}${cat?.checked_at ? `, ${esc(sheetDay(cat.checked_at))}` : ''}</span></caption>
       <thead class="vh"><tr><th scope="col">Grade</th><th scope="col">Catalogue price</th></tr></thead>
       <tbody>${gp.prices.map((p) => {
         const on = p.grade === gp.grade;
         return `<tr${on ? ' class="on" aria-current="true"' : ''}><th scope="row"><abbr title="${esc(SHEET_GRADE_NAME[p.grade] || p.grade)}">${esc(p.grade.toUpperCase())}</abbr><span class="gname">${esc(SHEET_GRADE_NAME[p.grade] || '')}</span>${on ? '<span class="yours">Your piece</span>' : ''}</th><td>${esc(uiMoney(p.price, gp.currency))}</td></tr>`;
       }).join('')}</tbody></table>`);
   } else if (cat) out.push('<p class="muted">Numista has no prices for this issue yet.</p>');
-  if (cat) out.push(`<p class="src-line">Source: <a href="${esc(cat.url)}" target="_blank" rel="noopener">Numista catalogue${uiIcon('external')}</a>${cat.checked_at ? `, checked ${esc(String(cat.checked_at).slice(0, 10))}` : ''}. A price guide, not sold prices.</p>`);
   if (comps) {
     out.push(`<div class="comps-box"><h4>Live listings <span>asking prices, not sold</span></h4>
       <p class="comps-sum num">${esc(comps.n)} listings${comps.median != null ? ` · median ${esc(uiMoney(comps.median, comps.currency))} · ${esc(uiMoney(comps.low, comps.currency))}–${esc(uiMoney(comps.high, comps.currency))}` : ''}</p>
       ${comps.items?.length ? `<ul class="comps">${comps.items.map((it) => `<li><a href="${esc(it.url)}" target="_blank" rel="noopener"><b class="num">${esc(uiMoney(it.price, it.currency))}</b><span>${esc(it.title)}${it.condition ? `<small>${esc(it.condition)}</small>` : ''}</span>${uiIcon('external')}</a></li>`).join('')}</ul>` : ''}
       <p class="src-line">Source: eBay${comps.marketplace ? ` (${esc(comps.marketplace)})` : ''}${comps.checked_at ? `, checked ${esc(String(comps.checked_at).slice(0, 10))}` : ''}.</p></div>`);
-  } else if (a.comps_status === 'not_configured') {
+  } else if (a.comps_status === 'not_configured' && !a.market) {
     out.push(`<p class="comps-soon">${uiIcon('clock')}<span><b>eBay price comparisons: coming soon.</b> For now Loupe shows ${cat ? 'the Numista catalogue price' : 'what the photo shows, with no price'}.</span></p>`);
   }
   if (!out.length) return '';
   return `<section class="sec precise" aria-labelledby="sh-cat"><h3 id="sh-cat">${cat ? 'Catalogue value' : 'Market data'}</h3>${out.join('\n')}</section>`;
+}
+
+/** Full source list (bottom of the sheet). Market sources show price, sold/asking and date; searches are labelled as searches. */
+export function sourcesListHtml(a) {
+  const m = a?.market;
+  if (m) {
+    const rows = (m.sources || []).map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener"><b class="num">${esc(uiMoney(s.price, s.currency))}</b><span class="ps-kind ${esc(s.kind)}">${esc(SHEET_KIND_WORD[s.kind] || s.kind)}</span><span class="ps-site">${esc(s.site)}${s.date ? ` · ${esc(s.date)}` : ''}<small>${esc(s.title)}</small></span>${uiIcon('external')}</a></li>`).join('');
+    const extra = (a.sources || []).filter((s) => !(m.sources || []).some((x) => x.url === s.url));
+    return `${rows ? `<ul class="ps-list full">${rows}</ul>` : '<p class="muted">No live prices found for this model.</p>'}
+      ${extra.length ? `<ul class="src">${extra.map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title || s.url)}</a></li>`).join('')}</ul>` : ''}
+      ${m.search_links?.length ? `<p class="ps-search">Search it yourself: ${m.search_links.map((l) => sheetExt(l.url, l.title)).join(' ')}</p>` : ''}
+      <p class="ps-meta">${esc(m.provider ? `Found by ${m.provider}` : '')}${m.checked_at ? ` · checked ${esc(sheetDay(m.checked_at))}` : ''}</p>`;
+  }
+  return a?.sources?.length ? `<ul class="src">${a.sources.slice(0, 8).map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title || s.url)}</a></li>`).join('')}</ul>` : `<p class="muted">No live sources for this answer. Treat the range as a model estimate.</p>`;
 }
 
 function sheetPct(x) { return x == null ? '—' : Math.round(x) + ' %'; }
@@ -184,6 +249,7 @@ export function createSheet(rootEl) {
         ${a.price_basis === 'face_value' && a.face_value ? `<div><small>Face value, pay no more</small><b>${esc(uiMoney(a.face_value.value, a.face_value.currency || c))}</b></div>` : `<div><small>Pay up to</small><b>${esc(uiMoney(deal?.max_pay, c))}</b></div>`}
         <div><small>Resale</small><b>${esc(rangeText(a.value_low, a.value_high, c))}</b></div>
       </div>
+      ${priceSourceHtml(a)}
       <p class="disc">Estimate, not an appraisal. Check sold listings before big buys.</p>
     </div>`;
   }
@@ -204,6 +270,7 @@ export function createSheet(rootEl) {
       ${rangeBarHtml(a, deal)}
       ${deal?.max_pay != null && a.price_basis !== 'face_value' ? `<details class="how"><summary>How we got ${esc(uiMoney(deal.max_pay, c))}${uiIcon('chevron-down')}</summary>
         <dl>
+          <dt>Price source</dt><dd>${esc(priceSourceLabel(a))}</dd>
           <dt>Price basis (between low and mid, by confidence)</dt><dd>${esc(uiMoney(deal.basis, c))}</dd>
           <dt>${esc(plat)} fees</dt><dd>${deal.fee_pct != null ? deal.fee_pct.toFixed(1).replace(/\.0$/, '') + ' %' : '—'}</dd>
           <dt>Shipping</dt><dd>${esc(uiMoney(deal.shipping, c))}</dd>
@@ -247,8 +314,8 @@ export function createSheet(rootEl) {
       <section class="sec" aria-labelledby="sh-ws"><h3 id="sh-ws">Where to sell</h3>${sheetList(a.where_to_sell)}</section>
       <section class="sec" aria-labelledby="sh-pa"><h3 id="sh-pa">Photos that would help</h3>${sheetList(a.photos_to_add)}</section>
     </div>
-    <section class="sec" aria-labelledby="sh-src"><h3 id="sh-src">Price sources</h3>
-      ${a.sources?.length ? `<ul class="src">${a.sources.slice(0, 8).map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title || s.url)}</a></li>`).join('')}</ul>` : `<p class="muted">No live sources for this answer. Treat the range as a model estimate.</p>`}</section>
+    <section class="sec" aria-labelledby="sh-src" id="sh-srcsec"><h3 id="sh-src">Price sources</h3>
+      ${sourcesListHtml(a)}</section>
     <section class="sec">
       <div class="field"><label for="sh-notes">What you know (optional)</label>
       <textarea id="sh-notes" rows="2" placeholder="e.g. box and papers, serviced 2019, serial on back">${esc(opts.notes || '')}</textarea></div>
@@ -268,7 +335,14 @@ export function createSheet(rootEl) {
   }
 
   function wire() {
-    body.querySelectorAll('[data-act]').forEach((b) => b.addEventListener('click', () => fire(b.dataset.act, { appraisal: cur?.a, deal: cur?.deal, button: b })));
+    body.querySelectorAll('[data-act]').forEach((b) => b.addEventListener('click', () => {
+      if (b.dataset.act === 'allsources') {
+        applySnap(mq.matches ? current : 'full');
+        body.querySelector('#sh-srcsec')?.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+        return;
+      }
+      fire(b.dataset.act, { appraisal: cur?.a, deal: cur?.deal, button: b });
+    }));
     body.querySelectorAll('[data-check]').forEach((b) => b.addEventListener('click', () => {
       const i = +b.dataset.check;
       api.focusCheck(i, true);

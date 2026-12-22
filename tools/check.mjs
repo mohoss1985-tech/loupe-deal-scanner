@@ -182,6 +182,77 @@ try {
   fail('demo check crashed: ' + (e.stack || e.message));
 }
 
+
+// ---- v2.4 market parser (worker/src/market.js) + price source rendering (src/ui/sheet.js) ----
+try {
+  const M = await import(pathToFileURL(join(ROOT, 'worker/src/market.js')).href);
+  const S = await import(pathToFileURL(join(ROOT, 'src/ui/sheet.js')).href);
+  const T = (name, got, want) => (JSON.stringify(got) === JSON.stringify(want) ? ok(`market: ${name}`) : fail(`market: ${name}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`));
+  T('query dedups brand', M.marketQuery({ brand: 'Ruhla', model: 'Ruhla Eurochron', ref: '24-31' }), 'Ruhla Eurochron 24-31');
+  T('query uses the name when no model was read', M.marketQuery({ brand: 'Ruhla', name: 'Ruhla Eurochron quartz watch' }), 'Ruhla Eurochron quartz');
+  T('query falls back to name', M.marketQuery({ name: 'Omega Seamaster 1960s' }), 'Omega Seamaster 1960s');
+  T('site names', [M.siteName('https://www.chrono24.de/x'), M.siteName('https://www.ebay.co.uk/itm/1'), M.siteName('https://auction.catawiki.com/l/1'), M.siteName('https://shop.example.org/a')], ['Chrono24', 'eBay', 'Catawiki', 'shop.example.org']);
+  const links = M.marketSearchLinks('Ruhla Eurochron', 'watch');
+  T('search links: Chrono24 + eBay sold + Catawiki', links.map((l) => l.site), ['Chrono24', 'eBay', 'Catawiki']);
+  T('eBay link is a SOLD search', /LH_Sold=1&LH_Complete=1/.test(links[1].url) && /_nkw=Ruhla%20Eurochron/.test(links[1].url), true);
+  T('price in text: 154', M.priceInText(154, 'Ruhla Listing: $154 Ruhla eurochron'), true);
+  T('price in text: 1.234,50', M.priceInText(1234.5, 'Zuschlag 1.234,50 €'), true);
+  T('price in text: 1,250', M.priceInText(1250, 'Sold for $1,250 on'), true);
+  T('price not in text -> false', M.priceInText(999, 'Ruhla Listing: $154'), false);
+  T('price 15 not matched inside 154', M.priceInText(15, 'Listing: $154'), false);
+  // grounded provider: lines pinned to groundingChunks through groundingSupports; ungrounded lines dropped
+  const gText = '120 | EUR | sold | 2026-10 | Catawiki | Ruhla Eurochron chronograph\n154 | USD | asking | | Chrono24 | Ruhla eurochron NOS\n999 | EUR | sold | 2026-01 | Nowhere | made up line';
+  const gm = {
+    groundingChunks: [{ web: { uri: 'https://vertexaisearch.cloud.google.com/grounding-api-redirect/AAA', title: 'catawiki.com' } }, { web: { uri: 'https://www.chrono24.com/ruhla/eurochron--id1.htm', title: 'chrono24.com' } }],
+    groundingSupports: [{ segment: { startIndex: 0, endIndex: 56, text: '120 | EUR | sold | 2026-10 | Catawiki | Ruhla Eurochron chronograph' }, groundingChunkIndices: [0] },
+      { segment: { text: 'Chrono24 | Ruhla eurochron NOS' }, groundingChunkIndices: [1] }],
+  };
+  const g = M.parseGroundedText(gText, gm);
+  T('grounded: 2 lines kept, invented line dropped', g.map((x) => [x.price, x.currency, x.kind, x.url]), [[120, 'EUR', 'sold', gm.groundingChunks[0].web.uri], [154, 'USD', 'asking', 'https://www.chrono24.com/ruhla/eurochron--id1.htm']]);
+  T('grounded: no metadata -> nothing', M.parseGroundedText(gText, {}).length, 0);
+  // search provider: URL always from results[i]; price must be in that result's text; parts/other models dropped
+  const results = [
+    { title: 'Ruhla eurochron for $154 - Chrono24', url: 'https://www.chrono24.com/a--id5.htm', snippet: 'Ruhla Listing: $154 Ruhla eurochron 1980s' },
+    { title: 'Ruhla Eurochron men\'s watch - Catawiki', url: 'https://www.catawiki.com/en/l/1', snippet: 'Final bid € 120. Closed 2026-10.' },
+    { title: 'Ruhla case only', url: 'https://www.ebay.de/itm/2', snippet: 'Gehäuse 25 EUR' },
+  ];
+  const ext = { items: [{ i: 0, price: 154, currency: 'USD', kind: 'asking', date: '', match: 'same' }, { i: 1, price: 120, currency: 'EUR', kind: 'sold', date: '2026-10', match: 'same' },
+    { i: 2, price: 25, currency: 'EUR', kind: 'asking', match: 'part' }, { i: 1, price: 300, currency: 'EUR', kind: 'sold', match: 'same' }, { i: 9, price: 50, currency: 'EUR', kind: 'sold', match: 'same' }] };
+  const items = M.itemsFromExtraction(ext, results);
+  T('extraction: invented price, part and bad index dropped', items.map((x) => [x.price, x.kind, x.site, x.url]), [[154, 'asking', 'Chrono24', results[0].url], [120, 'sold', 'Catawiki', results[1].url]]);
+  const fx = { source: 'test', date: '2026-12-22', rates: { EUR: 1, USD: 0.9 } };
+  const sum = M.summarizeMarket(items, fx);
+  T('summary: mixed basis, EUR, FX noted', [sum.basis, sum.n, sum.low, sum.mid, sum.high, /USD to EUR/.test(sum.fx_note || '')], ['mixed', 2, 125, 129, 134, true]);
+  const sold = M.summarizeMarket([...items, { ...items[1], url: 'https://www.ebay.com/itm/9', price: 100, site: 'eBay' }], fx);
+  T('summary: 2+ sold -> sold basis uses sold only', [sold.basis, sold.n, sold.mid], ['sold', 2, 110]);
+  T('summary: nothing -> none', [M.summarizeMarket([], fx).basis, M.summarizeMarket([], fx).mid], ['none', null]);
+  T('basis label', M.marketBasisLabel('sold', 4), '4 sold results');
+  // rendering: coin (Numista type page), face value, watch top 3 + "see all", watch fallback with search links
+  const cat = { title: '20 Euro Cents (1st map)', issuer: 'Germany', url: 'https://en.numista.com/catalogue/pieces109.html', checked_at: '2026-12-22T10:00:00Z', grade: 'vf' };
+  const coin = S.priceSourceHtml({ engine: 'precise', price_basis: 'catalogue', catalogue: cat, grade_prices: { grade: 'vf' } });
+  T('coin: Numista type page link, new tab', /href="https:\/\/en\.numista\.com\/catalogue\/pieces109\.html" target="_blank" rel="noopener"/.test(coin), true);
+  T('coin: says catalogue guide + checked date', /Catalogue guide/.test(coin) && /checked 2026-12-22/.test(coin), true);
+  const face = S.priceSourceHtml({ engine: 'precise', price_basis: 'face_value', catalogue: cat });
+  T('face value: legal tender + Numista link', /Face value \(legal tender\)/.test(face) && /pieces109\.html/.test(face), true);
+  const mkt = { status: 'ok', n: 2, basis: 'mixed', basis_label: M.marketBasisLabel('mixed', 2), sources: [...items, { ...items[1], url: 'https://www.ebay.com/itm/9', site: 'eBay' }, { ...items[1], url: 'https://www.ebay.com/itm/10', site: 'eBay' }], search_links: links, checked_at: '2026-12-22T11:00:00Z', fx_note: sum.fx_note };
+  const w = S.priceSourceHtml({ engine: 'precise', price_basis: 'market_asking', market: mkt });
+  T('watch: top 3 source links only', (w.match(/<li>/g) || []).length, 3);
+  T('watch: sold/asking labels', /ps-kind asking">asking/.test(w) && /ps-kind sold">sold/.test(w), true);
+  T('watch: "See all 4 sources"', /See all 4 sources/.test(w), true);
+  T('watch: links go to result pages, new tab', /href="https:\/\/www\.chrono24\.com\/a--id5\.htm" target="_blank" rel="noopener"/.test(w), true);
+  T('watch: checked date', /checked 2026-12-22/.test(w), true);
+  const none = S.priceSourceHtml({ engine: 'precise', price_basis: 'none', market: { status: 'none', sources: [], search_links: links, checked_at: '2026-12-22T11:00:00Z' } });
+  T('watch fallback: honest + Chrono24 and eBay sold searches', /No live prices found/.test(none) && /chrono24\.com\/search/.test(none) && /LH_Sold=1/.test(none) && />eBay sold</.test(none), true);
+  T('other engines: no source block', S.priceSourceHtml({ engine: 'gemini', price_basis: 'sold_listings' }), '');
+  T('deal label names the basis', [S.priceSourceLabel({ price_basis: 'market_sold', market: { n: 3 } }), S.priceSourceLabel({ price_basis: 'catalogue', grade_prices: { grade: 'vf' } })], ['3 sold results found on the web (median)', 'Numista catalogue guide, grade VF']);
+  const full = S.sourcesListHtml({ market: mkt, sources: [] });
+  T('full list: every source + search links', (full.match(/<li>/g) || []).length === 4 && /Search it yourself/.test(full), true);
+  const esc1 = S.priceSourceHtml({ engine: 'precise', price_basis: 'market_sold', market: { ...mkt, sources: [{ ...items[0], site: '<img src=x onerror=1>' }] } });
+  T('source text is escaped', /<img src=x/.test(esc1), false);
+} catch (e) {
+  fail('market check crashed: ' + (e.stack || e.message));
+}
+
 // ---- camera release (v2.3.1): stream tracks are stopped after capture / on hide ----
 try {
   const T = (name, got, want) => (JSON.stringify(got) === JSON.stringify(want) ? ok(`camera: ${name}`) : fail(`camera: ${name}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`));

@@ -771,7 +771,7 @@ function mnUpdateCount() {
 function mnPreviewEngine() {
   const svg = (t, fill) => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><rect width="120" height="120" fill="#2a1a1d"/><circle cx="60" cy="60" r="46" fill="${fill}" stroke="#8a6a1f" stroke-width="3"/><text x="60" y="66" font-family="Inter,sans-serif" font-size="16" font-weight="700" text-anchor="middle" fill="#2a1a05">${t}</text></svg>`);
   const cands = [
-    { id: 1, title: '20 Euro Cents (1st map)', issuer: 'Germany, Federal Republic of', min_year: 2002, max_year: 2006, object_type: 'Standard circulation coin', score: 0.93, match: 'Strong match', url: 'https://en.numista.com/', obverse_thumbnail: svg('20 c', '#d8b25a'), reverse_thumbnail: svg('Gate', '#d8b25a') },
+    { id: 1, title: '20 Euro Cents (1st map)', issuer: 'Germany, Federal Republic of', min_year: 2002, max_year: 2006, object_type: 'Standard circulation coin', score: 0.93, match: 'Strong match', url: 'https://en.numista.com/catalogue/pieces109.html', obverse_thumbnail: svg('20 c', '#d8b25a'), reverse_thumbnail: svg('Gate', '#d8b25a') },
     { id: 2, title: '50 Euro Cents (1st map)', issuer: 'Germany, Federal Republic of', min_year: 2002, max_year: 2006, object_type: 'Standard circulation coin', score: 0.88, match: 'Possible', url: 'https://en.numista.com/', obverse_thumbnail: svg('50 c', '#d8b25a'), reverse_thumbnail: svg('Gate', '#d8b25a') },
     { id: 3, title: '10 Euro Cents (1st map)', issuer: 'Germany, Federal Republic of', min_year: 2002, max_year: 2006, object_type: 'Standard circulation coin', score: 0.55, match: 'Weak match', url: 'https://en.numista.com/', obverse_thumbnail: svg('10 c', '#d8b25a'), reverse_thumbnail: null },
   ];
@@ -779,6 +779,7 @@ function mnPreviewEngine() {
     id: 'precise', label: 'Precise (preview)',
     async appraise(blobs, opts, onStage) {
       if (MN_PARAMS.get('fail') === 'network') throw new LoupeError('cors');
+      if (/^watch/.test(MN_PARAMS.get('item') || '')) return mnPreviewWatch(opts, onStage, MN_PARAMS.get('item') === 'watch-none');
       const pick = await opts.confirm(cands, { clues: { denomination: '20 euro cent', country: 'Germany', year: '2004' }, photo: blobs[0], hidden: false });
       const c = pick || null;
       const prices = ['g', 'vg', 'f', 'vf', 'xf'].map((g) => ({ grade: g, price: 0.2 })).concat([{ grade: 'au', price: 0.5 }, { grade: 'unc', price: 0.8 }]);
@@ -792,7 +793,7 @@ function mnPreviewEngine() {
         sources: c ? [{ title: 'Numista (preview)', url: c.url }] : [],
         price_basis: c ? 'face_value' : 'none',
         face_value: c ? { value: 0.2, currency: 'EUR' } : null,
-        catalogue: c ? { title: c.title, issuer: c.issuer, url: c.url, obverse_thumbnail: c.obverse_thumbnail, reverse_thumbnail: c.reverse_thumbnail, composition: 'Nordic gold', issue: { year: 2004 }, grade: 'vf' } : null,
+        catalogue: c ? { title: c.title, issuer: c.issuer, url: c.url, obverse_thumbnail: c.obverse_thumbnail, reverse_thumbnail: c.reverse_thumbnail, composition: 'Nordic gold', issue: { year: 2004 }, grade: 'vf', checked_at: new Date().toISOString() } : null,
         grade_prices: c ? { currency: 'EUR', prices, grade: 'vf' } : null,
         comps: null, comps_status: 'not_configured',
       };
@@ -802,6 +803,35 @@ function mnPreviewEngine() {
     },
     scanTray() { throw new LoupeError('bad_output', 'Tray is not in the preview.'); },
   };
+}
+
+/* ?preview=precise&item=watch (or watch-none): the v2.4 source line for a watch. Sample figures, labelled
+   "Preview sample"; every link is a real Chrono24 / eBay / Catawiki SEARCH, never a made-up listing page. */
+function mnPreviewWatch(opts, onStage, none) {
+  const q = 'Ruhla Eurochron', e = encodeURIComponent(q);
+  const links = [
+    { title: `Chrono24 search: ${q}`, site: 'Chrono24', url: `https://www.chrono24.com/search/index.htm?query=${e}&dosearch=true`, kind: 'search' },
+    { title: `eBay sold listings: ${q}`, site: 'eBay', url: `https://www.ebay.com/sch/i.html?_nkw=${e}&LH_Sold=1&LH_Complete=1`, kind: 'search' },
+    { title: `Catawiki results: ${q}`, site: 'Catawiki', url: `https://www.catawiki.com/en/s?q=${e}`, kind: 'search' },
+  ];
+  const sample = [[95, 'sold', 'eBay', '2026-11', 1], [120, 'sold', 'Catawiki', '2026-10', 2], [140, 'sold', 'eBay', '2026-09', 1], [154, 'asking', 'Chrono24', '', 0], [165, 'asking', 'Chrono24', '', 0]]
+    .map(([price, kind, site, date, li]) => ({ title: `Preview sample: ${q}`, site, url: links[li].url, price, currency: 'EUR', price_eur: price, kind, date, match: 'same' }));
+  const now = new Date().toISOString();
+  const market = none
+    ? { status: 'none', n: 0, basis: 'none', basis_label: 'no live prices found', sources: [], search_links: links, provider: 'preview', checked_at: now }
+    : { status: 'ok', n: 3, basis: 'sold', basis_label: '3 sold results', low: 108, mid: 120, high: 130, currency: 'EUR', sources: sample, search_links: links, provider: 'preview (sample figures)', checked_at: now };
+  const a = {
+    id: 'preview-w-' + Date.now(), engine: 'precise', category: 'watch', currency: 'EUR', ask: opts.ask ?? null,
+    name: 'Ruhla Eurochron chronograph', maker_or_issuer: 'Ruhla', origin: 'Germany (GDR)', year_or_period: '1980s',
+    confidence: 'medium', confidence_pct: 70, checks: [], condition_grade: 'Good',
+    value_low: none ? null : 108, value_mid: none ? null : 120, value_high: none ? null : 130,
+    summary: none ? 'No live prices found for this model on the web. Use the Chrono24 and eBay sold searches below to check it yourself.' : 'Based on 3 sold results found on the web (eBay, Catawiki). Each price links to its page.',
+    sources: none ? [] : sample.map((x) => ({ title: `${x.site}: €${x.price} ${x.kind}`, url: x.url })),
+    price_basis: none ? 'none' : 'market_sold', market, comps: null, comps_status: 'not_configured',
+  };
+  onStage('identify', { name: a.name, origin: a.origin, year_or_period: a.year_or_period, currency: 'EUR' });
+  onStage('resale', { value_low: a.value_low, value_mid: a.value_mid, value_high: a.value_high, currency: 'EUR' });
+  return a;
 }
 
 /* ---------------- boot ---------------- */

@@ -61,6 +61,7 @@ if (top) {
   pictureBack = p.j?.type?.reverse_picture || null;
   T('face rule applies', p.j?.face?.applies === true && p.j?.face?.value === 0.2 && p.j?.face?.currency === 'EUR', JSON.stringify(p.j?.face));
   T('20c at VF = €0.20', v.mid === 0.2 && v.basis === 'face_value', JSON.stringify({ issue: p.j?.issue, prices: p.j?.prices, value: v }));
+  T('DE 20c source is the Numista type page', /^https:\/\/en\.numista\.com\/catalogue\/pieces\d+\.html$/.test(p.j?.source?.url || '') && p.j?.source?.url === p.j?.type?.url, p.j?.source?.url);
 }
 
 async function identify(b64, mime, kind) {
@@ -137,6 +138,7 @@ if (!args.includes('--no-ai')) {
     if (t) {
       const p = await getJ(`/prices?type=${t.id}&year=${year}&currency=EUR`);
       const v = valueFromGrades(p.j?.prices, cl.numista_grade, p.j?.face, p.j?.currency);
+      T('FR 20c source is the Numista type page', /^https:\/\/en\.numista\.com\/catalogue\/pieces\d+\.html$/.test(p.j?.source?.url || ''), p.j?.source?.url);
       T('FR 20c -> 2008 issue priced €0.20', String(p.j?.issue?.year) === '2008' && v.mid === 0.2,
         `issue=${JSON.stringify(p.j?.issue)} grade=${cl.numista_grade} prices=${JSON.stringify(p.j?.prices)} -> ${JSON.stringify(v)}`);
     }
@@ -150,6 +152,18 @@ if (!args.includes('--no-ai') && !ONLY_FR) {
   const cl = id.j?.clues || {};
   T('identify Ruhla', id.status === 200 && cl.category === 'watch' && /ruhla/i.test(`${cl.issuer_or_maker} ${cl.name}`),
     `${id.status} ${cl.name || id.j?.message || ''} · maker=${cl.issuer_or_maker} model=${cl.model} ref=${cl.reference} checks=${(cl.checks || []).length}`);
+  // 5b. v2.4 /market: real web prices with their source URLs, or the honest fallback with search links
+  if (id.status === 200) {
+    const mq = new URLSearchParams({ kind: 'watch', brand: cl.issuer_or_maker || 'Ruhla', model: cl.model || '', ref: cl.reference || '', caliber: cl.caliber || '', era: cl.era || '', condition: cl.condition_grade || '', name: cl.name || '' });
+    const m = await getJ('/market?' + mq);
+    const mj = m.j || {};
+    const real = (mj.sources || []).filter((x) => /^https:\/\//.test(x.url || ''));
+    const honest = mj.status === 'none' && (mj.search_links || []).some((l) => /chrono24\.com\/search/.test(l.url)) && (mj.search_links || []).some((l) => /LH_Sold=1/.test(l.url));
+    T('Ruhla /market -> sourced prices (>=1 real URL) or honest fallback with searches', m.status === 200 && ((mj.status === 'ok' && real.length >= 1 && mj.mid > 0) || honest),
+      `${m.status} status=${mj.status} q="${mj.query}" ${mj.mid != null ? `EUR ${mj.low}-${mj.high} (mid ${mj.mid}, ${mj.basis_label})` : mj.message || mj.error || ''} · grounding=${mj.grounding} · provider=${mj.provider}`);
+    for (const x of real.slice(0, 6)) console.log(`        ${x.kind} ${x.price} ${x.currency} · ${x.site} · ${x.url}`);
+    if (mj.status !== 'ok') for (const l of (mj.search_links || [])) console.log(`        search: ${l.url}`);
+  }
 }
 
 // 6. comps

@@ -1,6 +1,7 @@
 // engine/precise.js (Builder P). Precise pipeline through the Loupe Worker (keys stay server side):
 // identify (Gemini reads the photo) -> candidates (Numista catalogue, the USER confirms) -> prices (Numista by grade,
 // face-value rule, eBay asking prices when configured) -> verdict (computeDeal in main.js).
+// v2.4: watches (no free catalogue) -> /market: real web prices, each with its source URL; the deal math uses that range.
 // Extra opts: confirm(candidates, {clues, photo}) -> Promise<candidate|null>   (null = "None of these")
 import { LoupeError, toB64, shrink, fetchJson, errorFromHttp } from '../lib/util.js';
 import { normalize, stagePartial, normalizeTray } from '../lib/schema.js';
@@ -138,9 +139,15 @@ export function createPreciseEngine(settings = {}) {
 
       // 3. prices: Numista by grade (+ face-value rule) and eBay asking prices, in parallel.
       const compsQ = chosen ? `${chosen.title} ${chosen.issuer || ''} ${year}`.trim() : (clues.search_query || clues.name || '');
-      const [pr, comps] = await Promise.all([
+      const wantMarket = !chosen && (category === 'watch' || (category === 'other' && clues.issuer_or_maker));
+      const marketQs = wantMarket ? prQs({
+        kind: category, brand: clues.issuer_or_maker, model: clues.model, ref: clues.reference, caliber: clues.caliber, era: clues.era,
+        condition: clues.condition_grade, name: clues.name,
+      }) : '';
+      const [pr, comps, market] = await Promise.all([
         chosen ? prCall('/prices?' + prQs({ type: chosen.id, year, currency }), { signal }) : Promise.resolve(null),
         compsQ ? prCall('/comps?' + prQs({ q: compsQ, kind: category, currency }), { signal }).catch(() => null) : Promise.resolve(null),
+        marketQs ? prCall('/market?' + marketQs, { signal }).catch(() => null) : Promise.resolve(null),
       ]);
       check();
       const liveComps = comps && !comps.not_configured && comps.n != null ? comps : null;
@@ -168,7 +175,26 @@ export function createPreciseEngine(settings = {}) {
         basis = 'asking_listings';
         summary = `Based on ${liveComps.n} live listings (asking prices, not sold), lowered ${Math.round((1 - PRECISE_ASK_DISCOUNT) * 100)} % for what usually sells.`;
       }
+      // Market (watches): sold results are used as they are; asking prices and mixed sets are lowered like eBay asks.
+      // The range is in EUR; only used when the app currency is EUR (no silent conversion of the user's currency).
+      const mk = market && market.status === 'ok' && market.mid != null ? market : null;
+      let usedCur = pr?.currency || currency;
+      if (mid == null && mk && (currency === 'EUR' || !liveComps)) {
+        const f = mk.basis === 'sold' || mk.basis === 'guide' ? 1 : PRECISE_ASK_DISCOUNT;
+        low = Math.round(mk.low * f); mid = Math.round(mk.mid * f); high = Math.round(mk.high * f);
+        usedCur = mk.currency || 'EUR';
+        basis = mk.basis === 'sold' ? 'market_sold' : mk.basis === 'guide' ? 'market_guide' : 'market_asking';
+        const sites = [...new Set(mk.sources.slice(0, 6).map((x) => x.site).filter(Boolean))].slice(0, 3).join(', ');
+        summary = basis === 'market_sold'
+          ? `Based on ${mk.n} sold results found on the web${sites ? ` (${sites})` : ''}. Each price links to its page.`
+          : basis === 'market_guide' ? `Based on a web price guide${sites ? ` (${sites})` : ''}, not on sales.`
+          : `Based on ${mk.n} web prices${sites ? ` (${sites})` : ''}, mostly asking prices, lowered ${Math.round((1 - PRECISE_ASK_DISCOUNT) * 100)} % for what usually sells.`;
+      }
+      if (mk) for (const x of mk.sources.slice(0, 8)) sources.push({ title: `${x.site}: ${prMoney(x.price, x.currency)} ${x.kind}${x.date ? ', ' + x.date : ''}`, url: x.url });
       if (liveComps) sources.push({ title: `eBay live listings (${liveComps.n})`, url: liveComps.source?.url });
+      if (mid == null && !summary && market && market.status !== 'ok') {
+        summary = 'No live prices found for this model on the web. Use the Chrono24 and eBay sold searches below to check it yourself.';
+      }
       if (mid == null && !summary) {
         summary = category === 'watch' || category === 'other'
           ? (comps?.not_configured ? 'Price comparisons from eBay coming soon. Watches have no free catalogue price, so no price is shown yet.' : 'Not enough live listings to price this piece.')
@@ -177,12 +203,13 @@ export function createPreciseEngine(settings = {}) {
 
       const a = normalize({
         ...base,
-        currency: pr?.currency || currency,
+        currency: usedCur,
         value_low: low, value_mid: mid, value_high: high,
         summary, negotiation_hint: hint, sources,
       }, nopts);
       a.id = a1.id; a.at = a1.at;
-      a.price_basis = basis; // 'catalogue' | 'face_value' | 'asking_listings' | 'none'
+      a.price_basis = basis; // 'catalogue' | 'face_value' | 'asking_listings' | 'market_sold' | 'market_asking' | 'market_guide' | 'none'
+      a.market = market && !market.not_configured && (market.status === 'ok' || market.status === 'none') ? market : null;
       a.face_value = face && face.applies ? { value: face.value, currency: face.currency, text: face.text } : null;
       a.catalogue = pr ? { ...pr.type, issue: pr.issue, checked_at: pr.checked_at, grade, exact, why } : null;
       a.match_exact = !!(chosen && exact);

@@ -1,8 +1,12 @@
 // Loupe precise-data Worker (Builder P). Holds the server-side keys; the browser never sees them.
-// Endpoints: GET /health, POST /identify, GET /candidates, GET /prices, GET /comps.
-// Secrets (wrangler secret put): NUMISTA_API_KEY, GEMINI_API_KEY, EBAY_CLIENT_ID, EBAY_CLIENT_SECRET (eBay optional).
+// Endpoints: GET /health, POST /identify, GET /candidates, GET /prices, GET /comps, GET /market (v2.4, watch prices with sources).
+// Secrets (wrangler secret put): NUMISTA_API_KEY, GEMINI_API_KEY, EBAY_CLIENT_ID, EBAY_CLIENT_SECRET (eBay optional), TAVILY_API_KEY (optional, /market).
 // Bindings (wrangler.toml, all optional so a missing one degrades instead of failing): CACHE (KV), LIMIT_API, LIMIT_AI (rate limit).
 import { NUMISTA_ISSUERS } from './issuers.js';
+import {
+  MARKET_TTL, MARKET_TTL_NONE, MARKET_FX_FALLBACK, marketQuery, marketSearchLinks, MARKET_EXTRACT_SCHEMA,
+  marketExtractPrompt, itemsFromExtraction, marketGroundedPrompt, parseGroundedText, summarizeMarket, marketBasisLabel,
+} from './market.js';
 import { faceValueInfo, matchWord, compStats, gradeFromText, NUMISTA_GRADES, euroValuesFromPhysical, euroValueQuery, rankCandidates } from '../../src/lib/numis.js';
 
 const NUMISTA = 'https://api.numista.com/v3';
@@ -115,7 +119,7 @@ function slimType(t) {
     category: t.category || null,
     obverse_thumbnail: t.obverse_thumbnail || t.obverse?.thumbnail || null,
     reverse_thumbnail: t.reverse_thumbnail || t.reverse?.thumbnail || null,
-    url: `https://en.numista.com/${t.id}`,
+    url: `https://en.numista.com/catalogue/pieces${t.id}.html`,
   };
 }
 
@@ -153,7 +157,7 @@ async function handleCandidates(req, env, ctx, url) {
   else if (hidden && values?.length) q = values.every((v) => v < 1) ? 'euro cent' : 'euro';
   const valueKnown = (!hidden && /\d/.test(q)) || values?.length === 1;
 
-  const key = `cand:v3:${category}:${q.toLowerCase()}:${issuer || country.toLowerCase()}:${year}:${hidden ? 'h' : ''}:${(values || []).join('/')}:${limit}`;
+  const key = `cand:v4:${category}:${q.toLowerCase()}:${issuer || country.toLowerCase()}:${year}:${hidden ? 'h' : ''}:${(values || []).join('/')}:${limit}`;
   const out = await cached(env, ctx, key, DAY, async () => {
     // Narrow first, then widen until something comes back (each try is one Numista call).
     const tries = [];
@@ -212,7 +216,7 @@ async function handlePrices(req, env, ctx, url) {
   return json(req, {
     type: {
       ...slimType(type),
-      url: type.url || `https://en.numista.com/${type.id}`,
+      url: `https://en.numista.com/catalogue/pieces${type.id}.html`, // the type page (the API's own url is a short link)
       composition: type.composition?.text || null,
       weight: type.weight ?? null,
       size: type.size ?? null,
@@ -228,7 +232,7 @@ async function handlePrices(req, env, ctx, url) {
     currency,
     prices,
     face,
-    source: { name: 'Numista', url: type.url || 'https://en.numista.com' },
+    source: { name: 'Numista', url: `https://en.numista.com/catalogue/pieces${type.id}.html` },
     checked_at: new Date().toISOString(),
   });
 }
@@ -439,6 +443,135 @@ async function handleComps(req, env, ctx, url) {
   return json(req, out);
 }
 
+
+// ---------------------------------------------------------------- market (v2.4): watch prices with real sources
+const GROUNDING_MODEL = 'gemini-3.5-flash-lite';
+
+async function fxRates(env, ctx) {
+  try {
+    return await cached(env, ctx, 'fx:v1:' + new Date().toISOString().slice(0, 10), DAY, async () => {
+      const r = await fetch('https://api.frankfurter.dev/v1/latest?base=EUR', { signal: AbortSignal.timeout(4000) });
+      if (!r.ok) return null;
+      const j = await r.json();
+      const rates = { EUR: 1 };
+      for (const [k, v] of Object.entries(j.rates || {})) if (v > 0) rates[k] = Math.round((1 / v) * 1e6) / 1e6;
+      return { source: 'ECB (frankfurter.dev)', date: j.date, rates };
+    }) || MARKET_FX_FALLBACK;
+  } catch { return MARKET_FX_FALLBACK; }
+}
+
+/** Follow the vertexaisearch grounding redirect to the real page URL (one hop, HEAD). Keeps the redirect if it fails. */
+async function resolveRedirect(uri) {
+  if (!/vertexaisearch\.cloud\.google\.com\/grounding-api-redirect/.test(uri)) return uri;
+  try {
+    const r = await fetch(uri, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(3000) });
+    const loc = r.headers.get('Location');
+    return loc && /^https:\/\//.test(loc) ? loc : uri;
+  } catch { return uri; }
+}
+
+/** Provider 1: Gemini + google_search grounding. Returns null when the key has no grounding quota. */
+async function groundedSources(env, ctx, p) {
+  if (!env.GEMINI_API_KEY || env.GROUNDING === 'off') return null;
+  if (env.CACHE) { try { if (await env.CACHE.get('market:grounding_off')) return null; } catch {} }
+  const model = env.GROUNDING_MODEL || GROUNDING_MODEL;
+  let r;
+  try {
+    r = await fetch(`${GEMINI}/models/${encodeURIComponent(model)}:generateContent`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
+      body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: marketGroundedPrompt(p) }] }], tools: [{ google_search: {} }], generationConfig: { temperature: 0.1 } }),
+      signal: AbortSignal.timeout(25000),
+    });
+  } catch { return null; }
+  if (r.status === 429 || r.status === 403 || r.status === 400) {
+    // free tier: no grounding quota. Stop asking for 6 h so each scan does not waste a call.
+    if (env.CACHE) { const put = env.CACHE.put('market:grounding_off', String(r.status), { expirationTtl: 6 * 3600 }).catch(() => {}); ctx?.waitUntil ? ctx.waitUntil(put) : await put; }
+    return null;
+  }
+  if (!r.ok) return null;
+  const j = await r.json().catch(() => null);
+  const cand = j?.candidates?.[0];
+  const text = (cand?.content?.parts || []).filter((x) => !x.thought && typeof x.text === 'string').map((x) => x.text).join('');
+  const list = parseGroundedText(text, cand?.groundingMetadata);
+  const urls = [...new Set(list.map((s) => s.url))].slice(0, 10);
+  const real = Object.fromEntries(await Promise.all(urls.map(async (u) => [u, await resolveRedirect(u)])));
+  return { provider: `Gemini ${model} + Google Search grounding`, sources: list.map((s) => ({ ...s, url: real[s.url] || s.url })) };
+}
+
+/** Tavily search API (free plan: 1,000 searches a month, no card). Returns real result URLs with page excerpts. */
+async function tavily(env, query, domains) {
+  const body = { query, search_depth: 'basic', max_results: 8, include_answer: false };
+  if (domains) body.include_domains = domains;
+  try {
+    const r = await fetch('https://api.tavily.com/search', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.TAVILY_API_KEY}` }, body: JSON.stringify(body), signal: AbortSignal.timeout(8000),
+    });
+    if (!r.ok) return { status: r.status, results: [] };
+    const j = await r.json();
+    return { status: 200, results: (j.results || []).filter((x) => /^https:\/\//.test(x.url || '')).map((x) => ({ title: String(x.title || '').slice(0, 160), url: x.url, snippet: String(x.content || '').replace(/\s+/g, ' ').slice(0, 700) })) };
+  } catch { return { status: 0, results: [] }; }
+}
+
+const MARKET_DOMAINS = ['chrono24.com', 'chrono24.de', 'ebay.com', 'ebay.de', 'catawiki.com', 'watchcharts.com', 'dorotheum.com', 'antiquorum.swiss', 'phillips.com', 'christies.com', 'sothebys.com', 'bonhams.com', 'liveauctioneers.com', 'invaluable.com', 'watchfinder.co.uk', 'chronocheck.de', 'lot-tissimo.com'];
+
+/** Provider 2: search API results, then Gemini (no tools) reads the prices out of the excerpts. Null when no key. */
+async function searchedSources(env, ctx, p, q) {
+  if (!env.TAVILY_API_KEY) return null;
+  const kindWord = p.kind === 'watch' ? 'watch' : p.kind;
+  const runs = await Promise.all([tavily(env, `${q} ${kindWord} price sold`, MARKET_DOMAINS), tavily(env, `${q} ${kindWord} price`)]);
+  const seen = new Set();
+  const results = [];
+  for (const run of runs) for (const x of run.results) {
+    const k = x.url.replace(/[?#].*$/, '');
+    if (seen.has(k)) continue;
+    seen.add(k);
+    results.push(x);
+  }
+  const top = results.slice(0, 14);
+  const searchStatus = runs.map((x) => x.status).join('/');
+  if (!top.length) return { provider: 'Tavily web search', sources: [], search_status: searchStatus, results: 0 };
+  const { data, model } = await gemini(env, [{ text: marketExtractPrompt(p, top) }], MARKET_EXTRACT_SCHEMA);
+  return { provider: `Tavily web search + Gemini ${model} reading the results`, sources: itemsFromExtraction(data, top), search_status: searchStatus, results: top.length };
+}
+
+async function handleMarket(req, env, ctx, url) {
+  const g = (k, n = 80) => (url.searchParams.get(k) || '').trim().slice(0, n);
+  let kind = g('kind', 12).toLowerCase() || 'watch';
+  if (!['watch', 'coin', 'banknote', 'other'].includes(kind)) kind = 'watch';
+  const p = { kind, brand: g('brand'), model: g('model'), ref: g('ref', 40), caliber: g('caliber', 40), era: g('era', 40), condition: g('condition', 40), name: g('name', 120) };
+  const q = marketQuery(p);
+  if (!q) throw new HttpError(400, 'bad_request', 'brand/model or name is required.');
+  const key = `market:v2:${kind}:${q.toLowerCase()}`;
+  if (env.CACHE) { try { const hit = await env.CACHE.get(key, 'json'); if (hit) return json(req, { ...hit, cached: true }); } catch {} }
+  await rateLimit(env, req, true); // uses Gemini: AI limiter (10/min/IP)
+
+  const grounded = await groundedSources(env, ctx, p);
+  let got = grounded;
+  if (!got || !got.sources.length) {
+    const s = await searchedSources(env, ctx, p, q).catch((e) => ({ provider: 'Tavily web search', sources: [], error: e?.message }));
+    got = { ...(s || { provider: 'none', sources: [] }), grounding: grounded ? 'no prices' : 'unavailable (no grounding quota on this key)' };
+  }
+  const fx = await fxRates(env, ctx);
+  const sum = summarizeMarket(got.sources, fx);
+  const ok = sum.n > 0;
+  const out = {
+    status: ok ? 'ok' : 'none',
+    query: q, piece: p, ...sum,
+    basis_label: marketBasisLabel(sum.basis, sum.n),
+    provider: got.provider, grounding: got.grounding || 'used',
+    search: got.search_status != null ? { status: got.search_status, results: got.results ?? 0 } : undefined,
+    error: got.error || undefined,
+    search_links: marketSearchLinks(q, kind),
+    message: ok ? null : 'No live prices found for this model. Check the searches below.',
+    checked_at: new Date().toISOString(),
+  };
+  if (env.CACHE && !got.error) {
+    const put = env.CACHE.put(key, JSON.stringify(out), { expirationTtl: ok ? MARKET_TTL : MARKET_TTL_NONE }).catch(() => {});
+    if (ctx?.waitUntil) ctx.waitUntil(put); else await put;
+  }
+  return json(req, out);
+}
+
 // ---------------------------------------------------------------- router
 export default {
   async fetch(req, env, ctx) {
@@ -449,7 +582,7 @@ export default {
     try {
       const p = url.pathname.replace(/\/+$/, '') || '/';
       if (p === '/' || p === '/health') {
-        return json(req, { ok: true, service: 'loupe-api', numista: !!env.NUMISTA_API_KEY, gemini: !!env.GEMINI_API_KEY, ebay: !!(env.EBAY_CLIENT_ID && env.EBAY_CLIENT_SECRET), cache: !!env.CACHE, ratelimit: !!(env.LIMIT_API && env.LIMIT_AI) });
+        return json(req, { ok: true, service: 'loupe-api', numista: !!env.NUMISTA_API_KEY, gemini: !!env.GEMINI_API_KEY, ebay: !!(env.EBAY_CLIENT_ID && env.EBAY_CLIENT_SECRET), market: { grounding: !!env.GEMINI_API_KEY, search: !!env.TAVILY_API_KEY }, cache: !!env.CACHE, ratelimit: !!(env.LIMIT_API && env.LIMIT_AI) });
       }
       if (p === '/identify' && req.method === 'POST') { await rateLimit(env, req, true); return await handleIdentify(req, env); }
       if (req.method !== 'GET') throw new HttpError(405, 'method_not_allowed', 'Use GET.');
@@ -457,6 +590,7 @@ export default {
       if (p === '/candidates') return await handleCandidates(req, env, ctx, url);
       if (p === '/prices') return await handlePrices(req, env, ctx, url);
       if (p === '/comps') return await handleComps(req, env, ctx, url);
+      if (p === '/market') return await handleMarket(req, env, ctx, url);
       throw new HttpError(404, 'not_found', 'Unknown endpoint.');
     } catch (e) {
       const status = e instanceof HttpError ? e.status : 500;

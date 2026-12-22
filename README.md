@@ -26,6 +26,17 @@ Loupe started at the flea market. Its author goes there often, and the stalls ar
 - Tray mode: one photo of many items, each tagged, best deal highlighted
 - Modes: watch, banknote, coin, not sure; currency, market and notes
 - Collection (saved locally), light and dark themes, demo mode
+- Every price says where it comes from: "Source: … ↗" right under the price tag, with the date it was checked (Numista type page for coins and notes; for watches the top 3 web prices, each marked sold or asking, plus "See all N sources")
+
+## Where watch prices come from (v2.4)
+
+Watches have no free catalogue. The Worker's `GET /market` (brand, model, reference, caliber, era, condition) looks for real prices and returns `low / mid / high` in EUR, the `basis` (sold, asking, mixed or guide) and a `sources` list of `{title, url, price, currency, date, kind}`. URLs only ever come from a real search, never from the model:
+
+1. **Gemini + Google Search grounding** (URLs from `groundingMetadata`). Free quota checked 2026-12-22: the free tier has **no** grounding for Gemini 3.x (the pricing page lists free grounding, 500 requests/day, only for gemini-2.5-flash-lite, which is closed to new users); with billing on, Gemini 3 gets 5,000 grounded prompts/month free. The owner's key answers 429, so the Worker switches grounding off for 6 h after a 429 and tries again later on its own.
+2. **Tavily search API** (free plan, 1,000 searches/month) if the `TAVILY_API_KEY` secret is set: Gemini (no tools) reads prices out of the result excerpts; a price that is not in its result's text is dropped.
+3. Otherwise an honest **"No live prices found"** with ready-made Chrono24, eBay sold and Catawiki searches to check by hand.
+
+Sold prices are used as they are; asking prices are lowered 15 %. The deal maths (pay up to, open with) uses that range and "How we got" names the basis. Results are cached 24 h (6 h when nothing was found). Coins and notes keep Numista as their source; `/market` is not called for them (it would spend AI quota on every scan).
 
 ## Engines
 

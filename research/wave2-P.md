@@ -83,3 +83,10 @@ cd worker && printf %s "$EBAY_CLIENT_ID" | npx wrangler@4 secret put EBAY_CLIENT
 4. The browser hotlinks Numista thumbnails (CC BY-NC-SA, credited "Image: Numista"). Numista 403s requests without a browser User-Agent; browsers are fine.
 5. eBay category IDs (31387 watches, 11116 coins, 3412 banknotes) and the Buy API production approval are unverified until the keys arrive.
 6. The client never ran in a real browser with the live Worker (no deploy). The `confirm.js` UI was build- and syntax-checked only, not clicked through.
+
+
+## v2.4 market prices (2026-12-22)
+- Gemini grounding free quota: checked https://aistudio.google.com/docs/pricing on 2026-12-22. Free tier: grounding "Not available" for 3.8 Flash, 3.6 Flash, 3.5 Flash-Lite, 3.1 Flash-Lite, 3 Flash Preview; only gemini-2.5-flash-lite shows "Free of charge, up to 500 RPD", and that model (and 2.5-flash) now returns 404 "no longer available to new users". The 5,000 free grounded prompts/month on Gemini 3 are in the Paid tier column. Test calls with the owner's key: 3.5-flash-lite, flash-lite-latest and 3.1-flash-lite with `google_search` -> 429 RESOURCE_EXHAUSTED; the same model without tools -> 200.
+- Groq browser search: the key in keys.env is rejected (401). groq/compound is decommissioned.
+- Scraping search-engine result pages was ruled out (bot challenges; not a legitimate free source).
+- So /market = grounding (auto, once quota exists) -> Tavily (if TAVILY_API_KEY) -> honest fallback with Chrono24 / eBay sold / Catawiki searches.
