@@ -48,6 +48,8 @@ const mn = {
   sheet: null,
   overlay: null,
   cam: null,            // live camera handle from ui/camera.js
+  camGen: 0,            // bumps on every stop, so a late start can tell it was cancelled
+  camStarting: false,
   camState: 'off',      // live | lens-artifact | lens-nocam | lens-denied | lens-demo
   staged: [],           // [{blob, url}] up to 4
   ask: null,
@@ -148,6 +150,7 @@ function mnShowStill(blobOrUrl) {
     img.alt = 'Photo being checked';
     const st = mnEl('stage');
     st.classList.add('still');
+    mnStopCamera(); // photo taken: release the camera (iOS green dot) while a still is on screen
     mnEl('video').hidden = true;
     mnEl('lenswrap').hidden = true;
   });
@@ -232,11 +235,22 @@ async function mnStartStage() {
   if (TARGET === 'artifact') { mn.camState = 'lens-artifact'; mnLens(mn.camState); return; }
   if (!canLiveCamera()) { mn.camState = 'lens-nocam'; mnLens(mn.camState); return; }
   if (mn.cam) { mnEl('video').hidden = false; mnEl('lenswrap').hidden = true; mnFirstRun(); return; }
+  if (mn.camStarting) return; // idempotent: a start is already in flight
   try {
     const v = mnEl('video');
     v.hidden = false;
     mnEl('lenswrap').hidden = true;
-    mn.cam = await startCamera(v, { onError: mnCamError });
+    const gen = ++mn.camGen;
+    mn.camStarting = true;
+    let h;
+    try { h = await startCamera(v, { onError: mnCamError }); } finally { mn.camStarting = false; }
+    // left the scan view (or went to the background) while the permission/stream was starting: release it at once
+    if (gen !== mn.camGen || document.hidden || !(mn.route === 'camera' || mn.route === 'tray') || mn.scan || mn.tray) {
+      try { h.stop(); } catch {}
+      v.hidden = true;
+      return;
+    }
+    mn.cam = h;
     mn.camState = 'live';
     mnFirstRun();
   } catch (err) { mnCamError(err); }
@@ -251,6 +265,7 @@ function mnCamError(err) {
 }
 
 function mnStopCamera() {
+  mn.camGen++; // invalidates any start still in flight
   try { mn.cam?.stop(); } catch {}
   mn.cam = null;
 }
@@ -288,7 +303,12 @@ async function mnAddFiles(files, scanNow) {
     } catch { mnToast("Couldn't read that image. Try another photo."); }
   }
   mnRenderThumbs();
-  if (scanNow || mn.mode === 'tray') mnShutter();
+  if (scanNow || mn.mode === 'tray') mnShutter(); else mnResumeCamera();
+}
+
+// back on the scan view with nothing running: bring the viewfinder back (idempotent)
+function mnResumeCamera() {
+  if (!document.hidden && (mn.route === 'camera' || mn.route === 'tray') && !mn.tray && !mn.scan && !mn.cam && mn.camState === 'live') mnStartStage();
 }
 
 function mnSetMode(m) {
@@ -399,6 +419,7 @@ async function mnScan(blobs, { demoId, fromTray = false } = {}) {
   mn.scan?.abort();
   const ctrl = new AbortController();
   mn.scan = ctrl;
+  mnStopCamera(); // the frame is captured; the camera is no longer needed
   if (mnIsDemo() && !demoId) { mn.scan = null; return mnDemoOwnPhoto(); }
   const eng = demoId ? mnDemo() : mn.engine;
   const sample = eng.id === 'demo';
@@ -470,6 +491,7 @@ async function mnScanTray(blob, { sample = mnIsDemo() } = {}) {
   mn.scan?.abort();
   const ctrl = new AbortController();
   mn.scan = ctrl;
+  mnStopCamera();
   const eng = sample ? mnDemo() : mn.engine;
   mnBadge(sample);
   mn.retry = () => mnScanTray(blob, { sample });
@@ -538,6 +560,7 @@ async function mnPickTray(item) {
 
 async function mnRestoreResult() {
   const L = mn.last;
+  mnStopCamera();
   mnPushRoute('result');
   mnEl('pill').hidden = true;
   mnEl('hint').hidden = true;
@@ -664,6 +687,7 @@ function mnWireSheet(root) {
 
 async function mnShowTrayView() {
   if (!mn.tray) return;
+  mnStopCamera();
   mn.hud.hide();
   mnEl('hint').hidden = true;
   mn.overlay.clear();
@@ -682,6 +706,7 @@ function mnRoute() {
   document.body.dataset.route = r === 'tray' ? 'camera' : (['camera', 'result', 'collection', 'settings'].includes(r) ? r : 'camera');
   document.body.dataset.view = r;
   mnEl('modeMenu').hidden = true;
+  if (r !== 'camera' && r !== 'tray') mnStopCamera();
 
   if (r === 'collection' || r === 'settings') {
     mnStopCamera();
@@ -829,6 +854,11 @@ async function mnBoot() {
   mnEl('segTray').addEventListener('click', () => { mnSetMode('tray'); mnPushRoute('tray'); mnGoCamera(false); });
   mnEl('shutter').addEventListener('click', () => mnShutter());
   mnEl('cancelBtn').addEventListener('click', () => mnGoCamera());
+  for (const id of ['galIn', 'capIn']) {
+    mnEl(id).addEventListener('click', () => mnStopCamera()); // the picker / system camera takes over
+    mnEl(id).addEventListener('cancel', mnResumeCamera);
+  }
+  addEventListener('focus', mnResumeCamera); // picker dismissed without a photo
   fileFallback(mnEl('galIn'), (files) => mnAddFiles(files, false));
   fileFallback(mnEl('capIn'), (files) => mnAddFiles(files, true));
 
@@ -864,8 +894,9 @@ async function mnBoot() {
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) mnStopCamera();
-    else if ((mn.route === 'camera' || mn.route === 'tray') && !mn.tray && !mn.scan && mn.camState === 'live') mnStartStage();
+    else mnResumeCamera();
   });
+  addEventListener('pagehide', mnStopCamera);
   addEventListener('hashchange', mnRoute);
   mnDesktopIdle();
   mnRoute();

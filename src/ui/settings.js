@@ -7,7 +7,7 @@ import { MODELS, engineStatus, engineLimits, availableEngines, createGeminiEngin
 import { uiIcon } from './hud.js';
 
 /** Shown in Settings so a cached old build can be spotted (audit P0-4). Keep in step with index.html meta. */
-export const LOUPE_VERSION = '2.3.0';
+export const LOUPE_VERSION = '2.3.1';
 
 const SET_CURRENCIES = ['USD', 'EUR', 'GBP', 'CHF', 'CAD', 'AUD', 'JPY', 'AED', 'MAD'];
 const SET_MARKETS = [['Global', 'Global'], ['Europe', 'Europe'], ['US', 'United States'], ['UK', 'United Kingdom'], ['Middle East', 'Middle East'], ['Asia', 'Asia']];

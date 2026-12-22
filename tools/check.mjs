@@ -182,6 +182,53 @@ try {
   fail('demo check crashed: ' + (e.stack || e.message));
 }
 
+// ---- camera release (v2.3.1): stream tracks are stopped after capture / on hide ----
+try {
+  const T = (name, got, want) => (JSON.stringify(got) === JSON.stringify(want) ? ok(`camera: ${name}`) : fail(`camera: ${name}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`));
+  let stopped = 0, opened = 0;
+  const mkTrack = () => ({ stop() { stopped++; }, onended: null, getCapabilities: () => ({}), applyConstraints: async () => {} });
+  const fakeMedia = { getUserMedia: async () => { opened++; const t = mkTrack(); return { getTracks: () => [t], getVideoTracks: () => [t] }; }, enumerateDevices: async () => [] };
+  const g = globalThis;
+  const saved = { nav: Object.getOwnPropertyDescriptor(g, 'navigator'), doc: g.document, win: g.window };
+  Object.defineProperty(g, 'navigator', { value: { mediaDevices: fakeMedia }, configurable: true });
+  g.isSecureContext = true;
+  const listeners = {};
+  g.addEventListener = (n, f) => { listeners[n] = f; };
+  g.removeEventListener = (n) => { delete listeners[n]; };
+  g.document = { addEventListener() {}, removeEventListener() {}, createElement: () => ({ style: {}, setAttribute() {}, appendChild() {}, remove() {}, addEventListener() {}, prepend() {} }) };
+  const mkVideo = () => ({ parentElement: null, readyState: 4, videoWidth: 640, videoHeight: 480, srcObject: 'x', paused: false, classList: { toggle() {} }, setAttribute() {}, play: async () => {}, pause() {}, addEventListener() {}, removeEventListener() {} });
+  const { startCamera } = await import(pathToFileURL(join(ROOT, 'src/ui/camera.js')).href);
+  // 1. stop() releases every track and clears srcObject
+  let v = mkVideo(); let h = await startCamera(v);
+  h.stop();
+  T('stop() stops the track', stopped, 1);
+  T('stop() clears video.srcObject', v.srcObject, null);
+  h.stop(); T('stop() is idempotent', stopped, 1);
+  // 2. pagehide releases the camera
+  v = mkVideo(); stopped = 0; h = await startCamera(v);
+  listeners.pagehide?.();
+  T('pagehide stops the track', stopped, 1);
+  // 3. a new start after a stop opens a fresh stream
+  opened = 0; v = mkVideo(); h = await startCamera(v); h.stop();
+  T('restart after stop re-opens the stream', opened, 1);
+  if (saved.nav) Object.defineProperty(g, 'navigator', saved.nav); else delete g.navigator;
+  g.document = saved.doc; if (saved.doc === undefined) delete g.document;
+  delete g.addEventListener; delete g.removeEventListener; delete g.isSecureContext;
+  // static: main.js must stop the camera at every hand-off point
+  const main = readFileSync(join(ROOT, 'src/main.js'), 'utf8');
+  const has = (name, re) => (re.test(main) ? ok(`camera: ${name}`) : fail(`camera: main.js is missing: ${name}`));
+  has('mnScan stops the camera after capture', /async function mnScan\(blobs[\s\S]{0,500}?mnStopCamera\(\)/);
+  has('mnScanTray stops the camera after capture', /async function mnScanTray\([\s\S]{0,400}?mnStopCamera\(\)/);
+  has('still view stops the camera', /function mnShowStill[\s\S]{0,900}?mnStopCamera\(\)/);
+  has('hidden stops the camera', /visibilitychange[\s\S]{0,80}document\.hidden\) mnStopCamera\(\)/);
+  has('pagehide stops the camera', /addEventListener\('pagehide', mnStopCamera\)/);
+  has('non-scan routes stop the camera', /r !== 'camera' && r !== 'tray'\) mnStopCamera\(\)/);
+  has('file pickers stop the camera', /\['galIn', 'capIn'\][\s\S]{0,120}mnStopCamera/);
+  has('late start is cancelled', /gen !== mn\.camGen/);
+} catch (e) {
+  fail('camera check crashed: ' + (e.stack || e.message));
+}
+
 console.log(oks.map((m) => '  ok   ' + m).join('\n'));
 if (fails.length) {
   console.error(fails.map((m) => '  FAIL ' + m).join('\n'));
