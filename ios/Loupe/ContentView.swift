@@ -1,5 +1,6 @@
 import Network
 import SwiftUI
+import WebKit
 
 /// Shared state between the web view and the SwiftUI chrome around it.
 @MainActor
@@ -9,6 +10,9 @@ final class WebState: ObservableObject {
     @Published var isOnline = true
     /// Bumped to ask the web view to (re)load the app.
     @Published var reloadToken = 0
+
+    weak var webView: WKWebView?
+    var backgroundedAt: Date?
 
     private let monitor = NWPathMonitor()
 
@@ -62,7 +66,18 @@ struct ContentView: View {
         }
         .animation(.easeOut(duration: 0.2), value: state.phase)
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active && state.phase == .offline && state.isOnline { state.retry() }
+            if phase != .active {
+                state.backgroundedAt = state.backgroundedAt ?? Date()
+                if let web = state.webView { // never keep the camera running in the background
+                    web.setCameraCaptureState(.none)
+                    web.setMicrophoneCaptureState(.none)
+                }
+            } else {
+                let away = state.backgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
+                state.backgroundedAt = nil
+                if state.phase == .offline && state.isOnline { state.retry() }
+                else if away > 300 { state.webView?.reloadFromOrigin() } // pick up new releases
+            }
         }
     }
 }

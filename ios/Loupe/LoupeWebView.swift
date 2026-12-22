@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import os
 
 /// Full-screen WKWebView that hosts the Loupe web app.
 struct LoupeWebView: UIViewRepresentable {
@@ -12,6 +13,12 @@ struct LoupeWebView: UIViewRepresentable {
         config.allowsInlineMediaPlayback = true                // live viewfinder plays inside the page
         config.mediaTypesRequiringUserActionForPlayback = []    // camera stream starts without an extra tap
         config.websiteDataStore = .default()                    // keeps the collection (localStorage/IndexedDB)
+
+        // Native backstop for the camera: the page script reports when no live video track is left.
+        let proxy = CamMessageProxy(context.coordinator)
+        config.userContentController.add(proxy, name: "loupeCam")
+        config.userContentController.addUserScript(
+            WKUserScript(source: CamScript.source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
 
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = context.coordinator
@@ -29,8 +36,10 @@ struct LoupeWebView: UIViewRepresentable {
         #endif
 
         context.coordinator.webView = web
+        state.webView = web
+        context.coordinator.observeCamera(web)
         context.coordinator.lastToken = state.reloadToken
-        web.load(URLRequest(url: Site.home))
+        web.load(URLRequest(url: Site.home, cachePolicy: .reloadRevalidatingCacheData))
         return web
     }
 
@@ -39,7 +48,7 @@ struct LoupeWebView: UIViewRepresentable {
         guard c.lastToken != state.reloadToken else { return }
         c.lastToken = state.reloadToken
         if let url = web.url, Site.isApp(url) {
-            web.reload()
+            web.reloadFromOrigin()
         } else {
             web.load(URLRequest(url: Site.home, cachePolicy: .reloadRevalidatingCacheData))
         }
@@ -51,7 +60,36 @@ struct LoupeWebView: UIViewRepresentable {
         weak var webView: WKWebView?
         var lastToken = 0
 
+        private var camObservation: NSKeyValueObservation?
+        private var camLive = false
+        private let log = Logger(subsystem: "app.loupe", category: "camera")
+
         init(state: WebState) { self.state = state }
+
+        func observeCamera(_ web: WKWebView) {
+            camObservation = web.observe(\.cameraCaptureState, options: [.new]) { [weak self] web, _ in
+                let raw = web.cameraCaptureState.rawValue
+                self?.log.notice("cameraCaptureState = \(raw)")
+            }
+        }
+
+        /// Called from the page script ('on' / 'off').
+        func camMessage(_ body: String) {
+            if body == "on" { camLive = true; return }
+            guard body == "off" else { return }
+            camLive = false
+            // Short grace period so an immediate Retake (new getUserMedia) is never cut off.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                guard let self, !self.camLive, let web = self.webView else { return }
+                self.releaseCapture(web)
+            }
+        }
+
+        func releaseCapture(_ web: WKWebView) {
+            log.notice("releasing capture (camera state \(web.cameraCaptureState.rawValue))")
+            web.setCameraCaptureState(.none)
+            web.setMicrophoneCaptureState(.none)
+        }
 
         // MARK: Navigation: app pages stay inside, everything else opens in Safari.
 
@@ -146,4 +184,51 @@ struct LoupeWebView: UIViewRepresentable {
             return ()
         }
     }
+}
+
+/// Weak proxy so the user content controller does not retain the coordinator.
+final class CamMessageProxy: NSObject, WKScriptMessageHandler {
+    private weak var target: LoupeWebView.Coordinator?
+    init(_ target: LoupeWebView.Coordinator) { self.target = target }
+
+    func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let body = message.body as? String else { return }
+        Task { @MainActor [weak target] in target?.camMessage(body) }
+    }
+}
+
+enum CamScript {
+    static let source = """
+    (function () {
+      if (window.__loupeCam) return; window.__loupeCam = true;
+      var post = function (m) { try { window.webkit.messageHandlers.loupeCam.postMessage(m); } catch (e) {} };
+      var live = new Set();
+      var check = function () {
+        var any = false;
+        live.forEach(function (t) { if (t.readyState === 'live') any = true; else live.delete(t); });
+        post(any ? 'on' : 'off');
+      };
+      var track = function (t) {
+        if (t.kind !== 'video' || live.has(t)) return;
+        live.add(t); t.addEventListener('ended', check);
+      };
+      var md = navigator.mediaDevices;
+      if (md && md.getUserMedia) {
+        var orig = md.getUserMedia.bind(md);
+        md.getUserMedia = function (c) {
+          return orig(c).then(function (s) {
+            s.getVideoTracks().forEach(track);
+            if (live.size) post('on');
+            return s;
+          });
+        };
+      }
+      var stop = MediaStreamTrack.prototype.stop;
+      MediaStreamTrack.prototype.stop = function () {
+        stop.apply(this, arguments);
+        // stop() does not fire 'ended', so re-evaluate right away.
+        setTimeout(check, 0);
+      };
+    })();
+    """
 }
