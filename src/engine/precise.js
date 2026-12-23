@@ -2,9 +2,13 @@
 // identify (Gemini reads the photo) -> candidates (Numista catalogue, the USER confirms) -> prices (Numista by grade,
 // face-value rule, eBay asking prices when configured) -> verdict (computeDeal in main.js).
 // v2.4: watches (no free catalogue) -> /market: real web prices, each with its source URL; the deal math uses that range.
+// v2.7: scanAuto finds every piece in one photo. One piece -> its reading is handed to appraise() as opts.seed. Several ->
+// each is read from its own full-resolution crop (4 per call), its date zoomed (10 per call), then priced by this same
+// appraise(), so a coin in a crowd and a coin alone follow the same rules. opts.batch = no questions, few searches.
 // Extra opts: confirm(candidates, {clues, photo}) -> Promise<candidate|null>   (null = "None of these")
 import { LoupeError, toB64, shrink, cropBox, fetchJson, errorFromHttp } from '../lib/util.js';
 import { normalize, stagePartial, normalizeTray } from '../lib/schema.js';
+import { cleanPieces, newItem, itemValue, cropItems, dropItems, failItem, sizeHints, tellItems, runPool, chunksOf, MULTI_TEXT } from '../lib/multi.js';
 import { valueFromGrades, gradeFromText, NUMISTA_GRADE_LABEL, resolveYear, confusableYears, CIRCULATED_GRADES } from '../lib/numis.js';
 
 /** Deployed Worker. Update after `npx wrangler deploy` prints the URL. */
@@ -37,14 +41,134 @@ function prMoney(n, cur) {
   catch { return `${n} ${cur}`; }
 }
 
+/** Catalogue words for a recognised design: "50 cents" + Kennedy -> "half dollar kennedy". */
+export function prDesignQuery(clues, design) {
+  const usd = clues.face_currency === 'USD', v = Number(clues.face_value);
+  if (usd && v === 1 && /walking liberty/i.test(design)) return '1 dollar silver eagle'; // same design; the 1916-1947 coin is a half
+  const unit = usd ? { 0.5: 'half dollar', 0.25: 'quarter', 0.1: 'dime', 0.05: '5 cents' }[v] : null;
+  return `${unit || clues.denomination || ''} ${design}`;
+}
+
 export function preciseStatus() {
   return TARGET === 'artifact'
     ? { ready: false, reason: 'Precise mode runs on the GitHub Pages version (the Claude page cannot reach the Loupe server).' }
     : { ready: true };
 }
 
+const PR_CROPS = 4, PR_DATES = 10;       // pictures per AI call: 20 pieces = 1 + 5 + 2 calls, under the 10 a minute
+const PR_AUTO_WATCHES = 2, PR_TAP_WATCHES = 4; // new watch searches (2 credits each) per photo, and per "read the rest"
+const PR_KEEP_MS = 10 * 60 * 1000;
+
 export function createPreciseEngine(settings = {}) {
-  return {
+  // Catalogue answers are kept for a few minutes: ten identical coins cost one lookup.
+  const kept = new Map();
+  let compsOff = false; // eBay is not set up on the server: ask once, not once per coin
+  function lookup(path, signal) {
+    const hit = kept.get(path);
+    if (hit && Date.now() - hit.at < PR_KEEP_MS && (hit.done || hit.signal === signal)) return hit.p;
+    const e = { at: Date.now(), signal, done: false, p: prCall(path, { signal }) };
+    kept.set(path, e);
+    if (kept.size > 300) kept.delete(kept.keys().next().value);
+    e.p.then((r) => { if (r?.quota) kept.delete(path); else e.done = true; }, () => { if (kept.get(path) === e) kept.delete(path); });
+    return e.p;
+  }
+  const post = (body, signal) => prCall('/identify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal, body: JSON.stringify(body) });
+  const picture = async (blob, max) => { const s = await shrink(blob, max); return { mime: s.type || 'image/jpeg', data: await toB64(s) }; };
+
+  /** Read the pieces of one photo from their crops, 4 per call, then zoom every date. Sets seed, kind, name or a final status. */
+  async function readMany(items, opts, tell, sizes) {
+    const todo = items.filter((x) => x.status === 'reading');
+    let halted = false;
+    await runPool(chunksOf(todo, PR_CROPS), 3, async (part) => {
+      if (halted) { for (const it of part) Object.assign(it, { status: 'waiting', wait: 'read', message: MULTI_TEXT.limit_read }); return tell(); }
+      try {
+        const images = [];
+        for (const it of part) images.push(await picture(it.crop, 1024));
+        const r = await post({ mode: 'crops', images, notes: opts.notes || '' }, opts.signal);
+        part.forEach((it, i) => {
+          const c = (r?.crops || []).find((x) => Number(x.n) === i + 1);
+          if (!c) return Object.assign(it, { status: 'error', message: MULTI_TEXT.failed });
+          if (c.is_item === false) return Object.assign(it, { status: 'unsure', gone: true });
+          if (!['watch', 'coin', 'banknote'].includes(c.category)) return Object.assign(it, { status: 'unsure', message: MULTI_TEXT.unread });
+          it.kind = c.category;
+          if (c.readable === false || !c.name) return Object.assign(it, { status: 'unsure', message: MULTI_TEXT.small });
+          it.seed = { engine: 'precise', clues: c, model: r.model || null };
+          // no year in the name until the date rules have had their say
+          it.name = c.category === 'watch' ? c.name : c.name.replace(/,?\s*\b(1[5-9]|20)\d\d\b/g, '').trim() || null;
+          it.status = 'pricing';
+        });
+      } catch (e) { for (const it of part) if (failItem(it, e, false)) halted = true; }
+      tell();
+    });
+    if (sizes) sizeHints(todo.filter((x) => x.seed).map((x) => ({ box_2d: x.box_2d, clues: x.seed.clues, size: sizes.get(x.id) })));
+    dropItems(items, (x) => x.gone);
+    tell();
+    return async () => { // the dates, once all pieces are known: one call instead of one per coin
+      const dated = todo.filter((x) => x.seed && x.kind !== 'watch' && /\d{4}/.test(x.seed.clues.year || '') && Array.isArray(x.seed.clues.date_box) && x.seed.clues.date_box.length === 4);
+      await runPool(halted ? [] : chunksOf(dated, PR_DATES), 2, async (part) => {
+        try {
+          const zooms = [], images = [];
+          for (const it of part) { const z = await cropBox(it.crop, it.seed.clues.date_box, { pad: 0.6, min: 768, max: 1200 }); zooms.push(z); images.push(await picture(z, 768)); }
+          const r = await post({ mode: 'dates', images }, opts.signal);
+          part.forEach((it, i) => {
+            const d = (r?.reads || []).find((x) => Number(x.n) === i + 1);
+            if (d) { it.seed.reads = [d]; it.seed.zoom = zooms[i]; }
+          });
+        } catch (e) { if (e?.code === 'aborted') throw e; } // no close look: the year stays "to confirm", never a fact
+      });
+    };
+  }
+
+  /** Appraisal -> the item's final state, in plain words. */
+  function settle(it, a) {
+    const c = a.clues || {}, yearSeen = ['read', 'confirmed'].includes(a.fields?.year?.status);
+    if (a.fields && !yearSeen && a.name) a.name = a.name.replace(/,?\s*\b(1[5-9]|20)\d\d\b/g, '').trim() || null; // an open year is never part of the name
+    Object.assign(it, { analysis: a, name: a.name, value: itemValue(a), wait: undefined, status: 'done', message: null });
+    if (['watch', 'coin', 'banknote'].includes(a.category)) it.kind = a.category;
+    else return Object.assign(it, { status: 'unsure', value: null, message: MULTI_TEXT.unread });
+    if (it.kind === 'watch') {
+      if (a.market_waiting) return Object.assign(it, { status: 'waiting', wait: 'price', message: a.market_waiting === 'limit' ? MULTI_TEXT.limit_price : MULTI_TEXT.tap_price });
+      if (!c.maker) return Object.assign(it, { status: 'unsure', message: MULTI_TEXT.no_maker });
+      if (!it.value) it.message = String(a.market?.message || a.summary || MULTI_TEXT.no_price).replace(/\s*Use the searches below( or scan again later)?\./, '');
+      return it;
+    }
+    if (!a.catalogue) return Object.assign(it, { status: 'unsure', message: a.quota_out ? a.summary : !c.country ? MULTI_TEXT.flip : a.fields?.year?.status === 'none' ? MULTI_TEXT.flip_date : a.match_count ? MULTI_TEXT.pick : MULTI_TEXT.no_match });
+    it.group = `${a.catalogue.id}:${a.year_check ? '' : a.catalogue.issue?.year || ''}`;
+    const yc = a.year_check;
+    // the year picks the type, so an open year means the type is open too: name only what is certain
+    if (yc && !yc.same) return Object.assign(it, { name: (a.name || '').replace(/\s*\([^)]*\)/g, '') || null, status: 'unsure', message: `The date could be ${yc.options.join(' or ')}, and the value depends on it. Tap to choose the year.` });
+    if (yc) it.message = `The date could be ${yc.options.join(' or ')}. The value is the same.`;
+    if (!it.value) it.message = a.summary || MULTI_TEXT.no_price;
+    return it;
+  }
+
+  /** Price everything that was read, 3 at a time. A limit stops new lookups and leaves the rest waiting. */
+  async function priceMany(list, opts, batch, tell) {
+    await runPool(list, 3, async (it) => {
+      if (batch.halted) { Object.assign(it, { status: 'waiting', wait: 'price', message: MULTI_TEXT.limit_price }); return tell(); }
+      it.status = 'pricing'; it.message = null; tell();
+      try {
+        settle(it, await engine.appraise([it.crop], { ...opts, kind: it.kind, ask: null, confirm: undefined, confirmYear: undefined, year: undefined, seed: it.seed, batch }));
+      } catch (e) { if (failItem(it, e, true)) batch.halted = true; }
+      tell();
+    });
+  }
+
+  async function runMany(items, opts, watches, sizes) {
+    const tell = () => tellItems(opts.onItems, items);
+    const batch = { left: watches, searches: new Map(), halted: false };
+    const early = items.filter((x) => x.status === 'pricing'); // read earlier, only the price is missing
+    const dates = await readMany(items, opts, tell, sizes);
+    const fresh = items.filter((x) => x.status === 'pricing' && !early.includes(x));
+    // watches have no date to zoom, so they do not wait for it
+    await Promise.all([
+      priceMany([...early, ...fresh.filter((x) => x.kind === 'watch')], opts, batch, tell),
+      dates().then(() => priceMany(fresh.filter((x) => x.kind !== 'watch'), opts, batch, tell)),
+    ]);
+    return items;
+  }
+
+  const engine = {
     id: 'precise',
     label: 'Precise (catalogue)',
     caps: { grounding: true, boxes: true, confirm: true },
@@ -72,7 +196,8 @@ export function createPreciseEngine(settings = {}) {
         if (r?.not_configured) throw new LoupeError('network', r.message || 'The Loupe server is not set up yet.');
         return r;
       };
-      let idr = await readPhotos(photos);
+      const seed = opts.seed?.engine === 'precise' && opts.seed.clues && photos.length === 1 ? opts.seed : null; // v2.7: already read
+      let idr = seed ? { clues: { ...seed.clues }, model: seed.model } : await readPhotos(photos);
       let clues = idr?.clues || {};
       let category = ['coin', 'banknote', 'watch'].includes(clues.category) ? clues.category
         : (['coin', 'banknote', 'watch'].includes(opts.kind) ? opts.kind : 'other');
@@ -106,7 +231,11 @@ export function createPreciseEngine(settings = {}) {
         const given = String(opts.year || '').match(/^\d{4}$/)?.[0];
         if (given) yearInfo = confirmed(given);
         else {
-          if (clues.item_box && photos[0] instanceof Blob) {
+          // v2.7: in a group a year counts only with its place on the coin; a model can "know" a year from the design
+          if (opts.batch && !(Array.isArray(clues.date_box) && clues.date_box.length === 4)) reads[0] = { ...clues, year: '', year_alternatives: [] };
+          else if (seed?.reads?.some((r) => /\d{4}/.test(r.year || ''))) { reads.push(...seed.reads); yearZoom = seed.zoom || null; }
+          else if (opts.batch) reads[0] = { ...clues, year_confidence: Math.min(0.8, +clues.year_confidence || 0) }; // no close look yet: not a fact
+          else if (clues.item_box && photos[0] instanceof Blob) {
             try {
               const coin = await cropBox(photos[0], clues.item_box, { pad: 0.08, min: 1024, max: 1600 });
               const r2 = await readCrop(coin, 'read');
@@ -132,24 +261,30 @@ export function createPreciseEngine(settings = {}) {
       // 2. candidates: real catalogue entries only, filtered by every clue (country, year, metal, outline, size).
       // Exactly one fits -> exact match, no picker. Still ambiguous -> the picker, whose main action is "Flip the coin".
       let quotaMsg = '';
-      let chosen = null, candidates = [], hidden = false, exact = false, why = '', candParams = null;
+      let chosen = null, noDesign = false, candidates = [], hidden = false, exact = false, why = '', candParams = null;
       for (let round = 0; round < 3 && (category === 'coin' || category === 'banknote') && (clues.search_query || clues.denomination); round++) {
         hidden = clues.denomination_visible === false;
-        const q = hidden ? String(clues.search_query || clues.denomination).replace(/[\d.,]+/g, ' ').replace(/\s+/g, ' ').trim() : (clues.search_query || clues.denomination);
+        const euroCoin = clues.face_currency === 'EUR' || /\beuro/i.test(clues.denomination || '');
+        // v2.7: a recognised design ("Morgan") has one value, printed or not, and finds its entry directly
+        const design = euroCoin ? '' : String(clues.design || '').replace(/[^\p{L}\d ]/gu, ' ').trim();
+        if (design && !noDesign) hidden = false;
+        const q = design && !noDesign ? [...new Set(prDesignQuery(clues, design).trim().toLowerCase().split(/\s+/))].join(' ')
+          : hidden ? String(clues.search_query || clues.denomination).replace(/[\d.,]+/g, ' ').replace(/\s+/g, ' ').trim() : (clues.search_query || clues.denomination);
         candParams = {
-          q, category, country: clues.country, year, hint: hidden ? clues.denomination : '', wide: hidden ? 1 : '',
+          q, design: design && !noDesign ? 1 : '', category, country: clues.country, year, hint: hidden ? clues.denomination : '', wide: hidden ? 1 : '',
           metal: clues.metal, edge: clues.edge, notches: clues.notches || '', size: clues.size_mm || '',
           value: !hidden && clues.face_value ? clues.face_value : '', cur: clues.face_currency,
         };
-        const cr = await prCall('/candidates?' + prQs(candParams), { signal });
+        const cr = await lookup('/candidates?' + prQs(candParams), signal);
         check();
         if (cr?.quota) quotaMsg = cr.message;
         candidates = cr?.candidates || [];
         exact = !!cr?.exact && candidates.length > 0;
         why = cr?.why || '';
+        if (!candidates.length && design && !noDesign && !cr?.quota) { noDesign = true; round--; continue; } // no such name in the catalogue: the usual search
         if (!candidates.length) break;
         if (exact) { chosen = candidates[0]; break; }
-        if (typeof opts.confirm !== 'function') { chosen = !hidden && candidates[0].score >= 0.85 ? candidates[0] : null; break; }
+        if (typeof opts.confirm !== 'function') { chosen = !opts.batch && !hidden && candidates[0].score >= 0.85 ? candidates[0] : null; break; } // v2.7: in a group nobody confirms, so only an exact match counts
         const pick = await opts.confirm(candidates, { clues, photo: photos[0] || null, hidden, why, canFlip: category === 'coin' && round < 2 && photos.length < 4 });
         check();
         if (pick && pick.flip instanceof Blob) {
@@ -206,22 +341,40 @@ export function createPreciseEngine(settings = {}) {
       const fromSet = /\b(bu|b\.u\.|proof|set|coffret|fdc|uncirculated|unc|mint set)\b/i.test(opts.notes || '');
       const priceOf = async (cand, yr) => {
         if (!cand) return null;
-        const p = await prCall('/prices?' + prQs({ type: cand.id, year: yr, currency, set: fromSet ? 1 : '', mint: clues.mint_mark }), { signal });
+        const p = await lookup('/prices?' + prQs({ type: cand.id, year: yr, currency, set: fromSet ? 1 : '', mint: clues.mint_mark }), signal);
         check();
         if (p?.quota) quotaMsg = p.message;
         if (!p || p.quota) return null;
         return { pr: p, v: valueFromGrades(p.prices, grade, p.face, p.currency, { set_issue: !!p.issue?.set, from_set: fromSet }), cand, yr };
       };
-      const findExact = async (yr) => {
+      const findExact = async (yr, seen = {}) => {
         if (!candParams) return null;
-        const cr = await prCall('/candidates?' + prQs({ ...candParams, year: yr }), { signal });
+        const cr = await lookup('/candidates?' + prQs({ ...candParams, year: yr }), signal);
         check();
+        seen.never = !!candParams.design && !!cr && !cr.quota && !(cr.candidates || []).some((x) => x.fits); // this design was not struck that year
         return cr?.exact && cr.candidates?.[0] ? cr.candidates[0] : null;
       };
+      let marketWaiting = null; // 'tap' | 'limit': a watch in a crowd whose search was not spent
+      const findMarket = async () => {
+        if (!opts.batch) return prCall('/market?' + marketQs, { signal }).catch(() => null);
+        const { batch } = opts;
+        if (!batch.searches.has(marketQs)) batch.searches.set(marketQs, (async () => { // the same watch twice = one search
+          const free = await prCall('/market?' + marketQs + '&peek=1', { signal });
+          if (free?.status !== 'not_cached') return free;
+          if (batch.left <= 0) return 'tap';
+          batch.left--;
+          return prCall('/market?' + marketQs, { signal });
+        })().catch((e) => (e?.code === 'rate_limited' ? 'limit' : null)));
+        const m = await batch.searches.get(marketQs);
+        if (typeof m !== 'string') return m;
+        marketWaiting = m;
+        return null;
+      };
       const sidePromise = Promise.all([
-        compsQ ? prCall('/comps?' + prQs({ q: compsQ, kind: category, currency }), { signal }).catch(() => null) : Promise.resolve(null),
-        marketQs ? prCall('/market?' + marketQs, { signal }).catch(() => null) : Promise.resolve(null),
+        compsOff ? { not_configured: true } : compsQ ? prCall('/comps?' + prQs({ q: compsQ, kind: category, currency }), { signal }).then((r) => { if (r?.not_configured) compsOff = true; return r; }).catch(() => null) : null,
+        marketQs ? findMarket() : null,
       ]);
+      sidePromise.catch(() => {}); // a failure in the catalogue part must not leave this one unhandled
       let P = chosen ? await priceOf(chosen, year) : null;
       // A worn coin whose year was only struck for BU/Proof sets: the year is almost surely misread (France 20c: 2003
       // exists only in sets, 2008 circulated). Ask, and never price the worn coin from a set issue.
@@ -239,12 +392,17 @@ export function createPreciseEngine(settings = {}) {
       if (yearInfo.status === 'unsure' && chosen) {
         const results = [];
         for (const y of yearInfo.options.slice(0, 3)) {
-          const c = y === year ? chosen : await findExact(y);
+          const seen = {};
+          const c = y === year ? chosen : await findExact(y, seen);
+          if (seen.never) continue;
           const r = !c ? null : (y === year && P ? P : await priceOf(c, y));
           results.push({ year: y, title: c?.title || null, mid: r?.v?.mid ?? null, currency: r?.pr?.currency || null, sets_only: !!r?.pr?.year_sets_only });
         }
         const same = results.length > 0 && results.every((x) => x.mid != null && x.mid === results[0].mid && x.currency === results[0].currency);
+        yearInfo = { ...yearInfo, options: results.map((x) => x.year) };
         yearCheck = { options: yearInfo.options, same, results, suspect: yearInfo.suspect || null };
+        // the catalogue rules out every other reading: a Kennedy half dollar dated 1954 does not exist
+        if (exact && results.length === 1 && results[0].year === year && !yearInfo.suspect) { yearInfo = { ...yearInfo, sure: true, status: 'read' }; yearCheck = null; }
       }
       const pr = P?.pr || null;
       const [comps, market] = await sidePromise;
@@ -303,6 +461,7 @@ export function createPreciseEngine(settings = {}) {
       if (mid == null && !summary && market && market.status !== 'ok') {
         summary = market.message || 'No live prices found for this model on the web. Use the Chrono24 and eBay sold searches below to check it yourself.';
       }
+      if (mid == null && !summary && marketWaiting) summary = 'The price of this watch has not been looked up yet.';
       if (mid == null && !summary && quotaMsg) {
         summary = `${quotaMsg} What the photo shows is below.`;
         const nq = [clues.denomination, clues.country, year].filter(Boolean).join(' ');
@@ -362,6 +521,8 @@ export function createPreciseEngine(settings = {}) {
       a.melt = pr?.melt || null;
       a.quota_out = !!quotaMsg;
       a.match_exact = !!(chosen && exact);
+      a.match_count = candidates.length;
+      a.market_waiting = marketWaiting;
       a.grade_prices = pr ? { currency: pr.currency, prices: pr.prices, grade, price_grade: P?.v?.price_grade || null, set_issue: !!pr.issue?.set } : null;
       a.comps = liveComps;
       a.comps_status = comps?.not_configured ? 'not_configured' : (liveComps ? 'ok' : 'none');
@@ -369,6 +530,58 @@ export function createPreciseEngine(settings = {}) {
         maker: clues.issuer_or_maker || null, watch_model: clues.model || null, reference: clues.reference || null, caliber: clues.caliber || null, era: clues.era || null, model: idr?.model || null };
       onStage('resale', stagePartial(a, 'resale'));
       return a;
+    },
+
+    /** v2.7, DESIGN_SPEC §8. An older Worker answers this mode with a normal reading: that becomes a single scan. */
+    async scanAuto(image, opts = {}) {
+      const check = () => { if (opts.signal?.aborted) throw new LoupeError('aborted'); };
+      const kind = opts.kind && opts.kind !== 'auto' ? opts.kind : '';
+      const body = { mode: 'auto', kind, notes: opts.notes || '', images: [await picture(image, 1536)] };
+      let r = await post(body, opts.signal);
+      check();
+      if (r?.pieces && !r.pieces.length && r.count > 1) { // it saw many and listed none: ask for the clearest ones
+        r = await post({ ...body, focus: true }, opts.signal);
+        check();
+        if (cleanPieces(r?.pieces).pieces.length < 2) throw new LoupeError('bad_output', 'Too many pieces to tell apart. Move closer and take up to 20 at a time.');
+      }
+      if (r?.not_configured) throw new LoupeError('network', r.message || 'The Loupe server is not set up yet.');
+      const { pieces, more } = cleanPieces(r?.pieces || (r?.clues?.item_box ? [{ kind: r.clues.category, box_2d: r.clues.item_box }] : []));
+      const left = Math.max(more, r?.count > 20 ? r.count - pieces.length : 0); // the count is the model's: shown as "more", never as a fact about value
+      const items = pieces.map(newItem);
+      if (items.length < 2) {
+        if (items[0] && r?.clues) items[0].seed = { engine: 'precise', clues: { ...r.clues, item_box: r.clues.item_box || items[0].box_2d }, model: r.model || null };
+        return { mode: 'single', items, more: 0 };
+      }
+      tellItems(opts.onItems, items);
+      const sizes = await cropItems(image, items);
+      check();
+      for (const it of items) if (it.status === 'found') it.status = 'reading';
+      tellItems(opts.onItems, items);
+      await runMany(items, opts, PR_AUTO_WATCHES, sizes);
+      // the boxes of a crop reading belong to the crop, so a last one standing is read again on the full photo
+      if (items.length < 2 && !left) return { mode: 'single', items: items.map(({ seed, ...x }) => x), more: 0 };
+      return { mode: 'multi', items: items.map((x) => ({ ...x })), more: left };
+    },
+
+    async scanItem(item, opts = {}) {
+      const it = { ...item, message: null };
+      const tell = () => tellItems(opts.onItem && ((l) => opts.onItem(l[0])), [it]);
+      if (opts.photo) { it.crop = opts.photo; it.seed = undefined; }
+      if (!it.crop) return Object.assign(it, { status: 'error', message: MULTI_TEXT.failed });
+      it.status = it.seed ? 'pricing' : 'reading'; tell();
+      try {
+        const { photo, onItem, ...rest } = opts;
+        const a = await engine.appraise([it.crop], { ...rest, kind: it.kind === 'unknown' ? rest.kind : it.kind, seed: it.seed },
+          (stage, p) => { if (stage === 'identify' && it.status === 'reading') { it.name = p.name; it.status = 'pricing'; tell(); } });
+        return settle(it, a);
+      } catch (e) { failItem(it, e, !!it.seed); return it; }
+    },
+
+    async scanItems(list, opts = {}) {
+      const items = list.map((x) => ({ ...x }));
+      for (const it of items) if (['waiting', 'error', 'found'].includes(it.status) && it.crop) Object.assign(it, { status: it.seed ? 'pricing' : 'reading', message: null });
+      tellItems(opts.onItems, items);
+      return runMany(items, opts, PR_TAP_WATCHES);
     },
 
     async scanTray(image, opts = {}) {
@@ -388,4 +601,5 @@ export function createPreciseEngine(settings = {}) {
       } catch (e) { return { ok: false, error: e.message }; }
     },
   };
+  return engine;
 }

@@ -1,9 +1,10 @@
 // engine/claude.js (Builder B). Claude artifact runtime: window.claude.use('sample').
 // The artifact must declare {sample:{images:true, webSearch:true}} (plus db, assets) via declare_capabilities.
-import { LoupeError } from '../lib/util.js';
+import { LoupeError, shrink } from '../lib/util.js';
 import { normalizeTray } from '../lib/schema.js';
-import { identifyPrompt, pricePrompt, trayPrompt } from '../lib/prompts.js';
+import { identifyPrompt, autoPrompt, pricePrompt, trayPrompt } from '../lib/prompts.js';
 import { runTwoCall } from '../lib/run.js';
+import { plainMulti } from '../lib/multi.js';
 
 let claudeSampleP = null;
 let claudeSample = undefined; // undefined = not resolved yet, null = unavailable
@@ -69,6 +70,10 @@ export function createClaudeEngine(settings = {}) {
     id: 'claude',
     label: 'Claude',
     caps: { grounding: true, boxes: true },
+    ...plainMulti('claude', {
+      detect: async (image, opts) => claudeJson(autoPrompt(opts), { images: [await shrink(image, 1536)], modelTier: tier, signal: opts.signal }),
+      read: async (crop, opts) => claudeJson(identifyPrompt({ ...opts, kind: 'auto' }), { images: [await shrink(crop, 1024)], modelTier: tier, signal: opts.signal }),
+    }),
 
     async appraise(images, opts = {}, onStage) {
       await claudeSampleReady();
@@ -77,7 +82,7 @@ export function createClaudeEngine(settings = {}) {
       const search = !!claudeLimits?.webSearch;
       return runTwoCall({
         engine: 'claude', opts, onStage,
-        identify: () => claudeJson(identifyPrompt({ ...opts, imageCount: imgs.length }), { images: imgs, modelTier: tier, signal: opts.signal }),
+        identify: async () => (opts.seed?.engine === 'claude' && opts.seed.raw && imgs.length === 1) ? opts.seed.raw : claudeJson(identifyPrompt({ ...opts, imageCount: imgs.length }), { images: imgs, modelTier: tier, signal: opts.signal }),
         price: async (a1) => {
           const raw = await claudeJson(pricePrompt(a1, { ...opts, search }), { webSearch: search, modelTier: tier, signal: opts.signal });
           const hasSources = Array.isArray(raw?.sources) && raw.sources.some((x) => /^https:\/\//.test(x?.url || ''));

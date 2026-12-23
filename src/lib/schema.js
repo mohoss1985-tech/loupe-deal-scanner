@@ -71,7 +71,17 @@ export const PRICE_SCHEMA = {
   required: ['value_low', 'value_mid', 'value_high'],
 };
 
-/** Tray: many items in one photo. */
+/** v2.7: every piece in the photo; a lone piece is also read in the same call. */
+export const AUTO_DETECT_SCHEMA = {
+  type: 'object',
+  properties: {
+    pieces: { type: 'array', items: { type: 'object', properties: { kind: { type: 'string', enum: ['watch', 'coin', 'banknote', 'unknown'] }, box_2d: SC_BOX }, required: ['kind', 'box_2d'] } },
+    single: IDENTIFY_SCHEMA,
+  },
+  required: ['pieces'],
+};
+
+/** Tray: many items in one photo. v2.7: no price and no score, a model's guess is not a value. */
 export const TRAY_SCHEMA = {
   type: 'object',
   properties: {
@@ -84,9 +94,6 @@ export const TRAY_SCHEMA = {
         properties: {
           label: SC_STR,
           guess: SC_STR,
-          est_low: SC_NUM,
-          est_high: SC_NUM,
-          score: SC_NUM,
           box_2d: SC_BOX,
           note: SC_STR,
         },
@@ -265,7 +272,8 @@ export function normalize(raw, opts = {}) {
   };
 }
 
-/** Normalize a tray answer. Never throws. Picks the best item by score, then by est_high. */
+/** Normalize a tray answer. Never throws. v2.7: estimates, scores and a "best" piece exist only for the demo's labelled
+ * samples (opts.sample); from a model they are dropped, whatever it answers. */
 export function normalizeTray(raw, opts = {}) {
   const r = raw && typeof raw === 'object' ? raw : {};
   const all = (Array.isArray(r.items) ? r.items : [])
@@ -273,9 +281,9 @@ export function normalizeTray(raw, opts = {}) {
       id: scStr(it?.id) || 't' + (i + 1),
       label: scStr(it?.label) || String(i + 1),
       guess: scStr(it?.guess) || scStr(it?.name) || null,
-      est_low: scNum(it?.est_low),
-      est_high: scNum(it?.est_high),
-      score: (() => { const s = scNum(it?.score); return s == null ? null : clamp(s > 1 ? s / 100 : s, 0, 1); })(),
+      est_low: opts.sample ? scNum(it?.est_low) : null,
+      est_high: opts.sample ? scNum(it?.est_high) : null,
+      score: (() => { const s = opts.sample ? scNum(it?.score) : null; return s == null ? null : clamp(s > 1 ? s / 100 : s, 0, 1); })(),
       box_2d: normBox(it?.box_2d ?? it?.box),
       best: false,
       note: scStr(it?.note) || '',
@@ -284,7 +292,7 @@ export function normalizeTray(raw, opts = {}) {
   // v2.5: the same piece boxed twice (IoU > 0.5) is one piece, one marker
   const items = dedupeBoxes(all).map((g) => all[g.index]).slice(0, 24);
   items.forEach((it, i) => { it.label = String(i + 1); });
-  if (items.length) {
+  if (items.length && opts.sample) {
     const rank = (it) => (it.score ?? 0) * 1000 + (it.est_high ?? 0) / 1000;
     let best = items[0];
     for (const it of items) if (rank(it) > rank(best)) best = it;
@@ -292,7 +300,7 @@ export function normalizeTray(raw, opts = {}) {
   }
   return {
     items,
-    summary: scStr(r.summary) || (items.length ? `${items.length} items / 1 match` : 'No pieces found. Move closer and try again.'),
+    summary: scStr(r.summary) || (items.length ? `${items.length} items` : 'No pieces found. Move closer and try again.'),
     currency: scStr(r.currency) || opts.currency || 'USD',
     engine: opts.engine || null,
     at: Date.now(),

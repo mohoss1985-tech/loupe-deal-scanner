@@ -1,14 +1,23 @@
-// ui/sheet.js (Builder A). Result sheet: peek 30 % / half 60 % / full 92 % on phones, a 400px panel on desktop.
-// Verdict first, detail one drag away (DESIGN_SPEC §4.3, §4.4). Emits bubbling 'loupe:*' events for main.js.
+// ui/sheet.js. The one surface from shutter to verdict (v2.7): scanning steps, result, errors, and the host of the group list.
+// Peek is measured, not guessed: it always ends after the price and its source. Everything else is a fold whose headline
+// already gives the answer, so the sheet can be read standing up. Emits bubbling 'loupe:*' events for main.js.
 import { esc, fmt, clamp } from '../lib/util.js';
 import { FEES } from '../lib/deal.js';
 import { watchReference, wrYears } from '../lib/watchref.js';
-import { uiIcon, uiMoney, stampHtml, verdictLine, rangeText, CHECK_META, VERDICT_META } from './hud.js';
+import { uiIcon, uiMoney, stampHtml, verdictLine, rangeText, CHECK_META, UI_ERR_TEXT, titleParts, condShort, placeName, uiDay } from './hud.js';
 
-const SHEET_SNAPS = { peek: 0.30, half: 0.60, full: 0.92 };
+const SHEET_FULL = 0.92;
 
-function sheetList(a) {
-  return Array.isArray(a) && a.length ? `<ul class="bul">${a.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="muted">Nothing noted.</p>';
+function sheetList(a) { return `<ul class="bul">${a.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`; }
+
+/** A detail section. The headline on the right answers the question; opening it gives the evidence. */
+function foldHtml(title, head, inner, { open = false, id = '', cls = '', tone = '' } = {}) {
+  return `<details class="fold ${cls}"${id ? ` id="${id}"` : ''}${open ? ' open' : ''}><summary><h3>${esc(title)}</h3>${head ? `<span class="fold-a ${tone}">${esc(head)}</span>` : ''}${uiIcon('chevron-down')}</summary><div class="fold-in">${inner}</div></details>`;
+}
+/** Short facts as a grid of value over label (weight, size, jewels…). */
+function specsHtml(rows, cls = '') {
+  const l = rows.filter(([, v]) => v !== '' && v != null);
+  return l.length ? `<dl class="specs ${cls}">${l.map(([k, v]) => `<div${String(v).length > 22 ? ' class="wide"' : ''}><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>` : '';
 }
 
 /** Range bar §3.6: brass low–high, ink tick at mid, verdict diamond at the asking price. */
@@ -37,29 +46,31 @@ export function rangeBarHtml(a, deal) {
 
 const SHEET_GRADE_NAME = { g: 'Good', vg: 'Very good', f: 'Fine', vf: 'Very fine', xf: 'Extremely fine', au: 'About uncirculated', unc: 'Uncirculated' };
 
-/** Where the price comes from, shown right under the verdict (audit P1-7). Never hidden below the fold. */
+/** Where the price comes from, right under the figure, with its source link (audit P1-7, "no figure without a source"). */
 export function basisLineHtml(a) {
   if (!a) return '';
-  const pb = a.price_basis;
-  let tone = 'warn', icon = 'triangle-alert', text = '';
-  if (a.illustrative) text = 'Sample figures, illustrative';
-  else if (pb === 'face_value') { tone = 'ok'; icon = 'circle-check'; text = 'Everyday circulation coin: worth its face value'; }
+  const pb = a.price_basis, m = a.market, n = (k, one, many) => `${k ?? ''} ${k === 1 ? one : many}`.trim();
+  let tone = 'ok', text = '';
+  const links = [];
+  if (a.illustrative) { tone = 'warn'; text = 'Sample figures, illustrative'; }
+  else if (pb === 'face_value') text = 'Everyday coin, worth its face value';
   else if (pb === 'catalogue') {
-    tone = 'ok'; icon = 'circle-check';
     const g = a.grade_prices?.price_grade || a.grade_prices?.grade || a.catalogue?.grade;
-    text = `Numista price guide${g ? `, grade ${String(g).toUpperCase()}` : ''}`;
-  } else if (pb === 'asking_listings') { tone = 'ok'; icon = 'circle-check'; text = `From ${a.comps?.n ?? 'live'} eBay asking prices, lowered 15 %`; }
-  else if (pb === 'none' && a.market?.status === 'few') { tone = 'mute'; icon = 'circle-help'; text = 'Too few matching prices for a range'; }
-  else if (pb === 'none') { tone = 'mute'; icon = 'circle-help'; text = 'No price found yet'; }
-  else if (pb === 'sold_listings') { tone = 'ok'; icon = 'circle-check'; text = `From ${a.sources?.length || 'live'} web source${a.sources?.length === 1 ? '' : 's'}`; }
-  else if (pb === 'model_estimate') text = 'Model estimate, no live prices';
-  else if (pb === 'market_sold') { tone = 'ok'; icon = 'circle-check'; text = `From ${a.market?.n ?? ''} dated sales of this watch`; }
-  else if (pb === 'market_asking') { tone = 'ok'; icon = 'circle-check'; text = `From ${a.market?.n ?? ''} listings (asking), lowered 15 %`; }
-  else if (pb === 'market_guide') { tone = 'ok'; icon = 'circle-check'; text = 'From a web price guide, not sales'; }
+    text = `Price guide${g ? `, grade ${String(g).toUpperCase()}` : ''}, not a sale`;
+  } else if (pb === 'asking_listings') { text = `${n(a.comps?.n, 'asking price', 'asking prices')}, lowered 15 %`; if (a.comps?.source?.url) links.push([a.comps.source.url, 'eBay']); }
+  else if (pb === 'none' && m?.status === 'few') { tone = 'mute'; text = 'Too few matching prices for a range'; }
+  else if (pb === 'none') { tone = 'mute'; text = a.value_mid == null ? '' : 'No price found yet'; }
+  else if (pb === 'sold_listings') { text = `From ${n(a.sources?.length || 'live', 'web source', 'web sources')}`; if (a.sources?.[0]) links.push([a.sources[0].url, 'Source']); }
+  else if (pb === 'model_estimate') { tone = 'warn'; text = 'Model estimate, no live prices'; }
+  else if (pb === 'market_sold') text = `${n(m?.n, 'dated sale', 'dated sales')} of this watch`;
+  else if (pb === 'market_asking') text = `${n(m?.n, 'asking price', 'asking prices')} (not sold), lowered 15 %`;
+  else if (pb === 'market_guide') text = 'Web price guide, not sales';
+  if ((pb === 'catalogue' || pb === 'face_value') && a.catalogue?.url) links.push([a.catalogue.url, 'Numista']);
+  if (/^market_/.test(pb || '')) for (const x of m?.sources || []) if (x.used !== false && links.length < 2 && !links.some((l) => l[1] === x.site)) links.push([x.url, x.site]);
   if (!text) return '';
-  return `<p class="basisline ${tone}">${uiIcon(icon, 'b')}<span>${esc(text)}</span></p>`;
+  const all = /^market_/.test(pb || '') && m?.sources?.length > 2 ? `<button type="button" class="ps-all" data-act="allsources">All ${m.sources.length}</button>` : '';
+  return `<div class="basisline ${tone}"><p>${esc(text)}</p>${links.length || all ? `<p class="bl-links">${links.map(([u, l]) => sheetExt(u, l)).join('')}${all}</p>` : ''}</div>`;
 }
-
 
 /** v2.5 key numbers under the verdict. Never "Pay up to 0 $": no asking price -> no "Pay up to"; face value -> "Pay no
  * more than face value"; resale below fees + shipping -> say it is not worth flipping. */
@@ -67,9 +78,10 @@ export function keyNumsHtml(a, deal) {
   const c = a.currency;
   let left = '';
   if (a.price_basis === 'face_value' && a.face_value) left = `<div><small>Pay no more than face value</small><b>${esc(uiMoney(a.face_value.value, a.face_value.currency || c))}</b></div>`;
-  else if (a.value_mid != null && deal?.max_pay != null && deal.max_pay <= 0) left = `<div class="kn-note"><small>Pay up to</small><b class="kn-txt">Not worth flipping</b><small>fees and shipping eat the resale</small></div>`;
+  else if (a.value_mid != null && deal?.max_pay != null && deal.max_pay <= 0) left = `<div class="kn-note"><small>To resell</small><b class="kn-txt">Not worth flipping</b><small>Fees and shipping eat the resale</small></div>`;
   else if (a.ask != null && deal?.max_pay != null) left = `<div><small>Pay up to</small><b>${esc(uiMoney(deal.max_pay, c))}</b></div>`;
-  return `<div class="keynums">${left}<div><small>Resale</small><b>${esc(rangeText(a.value_low, a.value_high, c))}</b></div></div>`;
+  const lo = a.value_low ?? a.value_mid;
+  return `<div class="keynums"><div><small>Resale</small><b${lo == null ? ' class="kn-txt"' : ''}>${lo == null ? 'No price found' : esc(a.price_basis === 'face_value' ? rangeText(a.value_low, a.value_high, c).replace(/^≈ /, '') : rangeText(a.value_low, a.value_high, c))}</b></div>${left}</div>`;
 }
 
 /** v2.5 explicit currency: prices stay in the piece's own currency; a conversion always names its rate and source. */
@@ -92,7 +104,7 @@ export function yearCheckHtml(a) {
   const why = yc.suspect === 'sets_only' ? ' That year was only struck for collector sets, so the date was probably misread.' : '';
   const price = a.value_mid != null && yc.same ? ` Same price for ${yc.options.join(' and ')}.` : (a.value_mid == null ? ' Price after you confirm.' : '');
   return `<div class="yearchk" role="group" aria-label="Confirm the year">
-    <p><b>Year: ${esc(yc.options.join(' or '))}?</b> Tap the year stamped on the coin.${esc(why + price)}</p>
+    <p><b>${esc(yc.options.join(' or '))}?</b> Tap the year stamped on the coin.${esc(why + price)}</p>
     <div class="yc-chips">${yc.options.map((y) => `<button type="button" class="btn yc-chip" data-year="${esc(y)}">${esc(y)}</button>`).join('')}<button type="button" class="btn ghost yc-chip" data-year-other>Other</button></div>
     <form class="yc-other" data-year-form hidden><input name="year" inputmode="numeric" maxlength="4" placeholder="Year on the coin" aria-label="Year on the coin" autocomplete="off"><button class="btn" type="submit">Use</button></form>
   </div>`;
@@ -113,16 +125,17 @@ export function readFieldsHtml(a) {
 }
 
 const SHEET_KIND_WORD = { sold: 'sold', asking: 'asking', guide: 'guide', search: 'search' };
-function sheetDay(t) { return t ? String(t).slice(0, 10) : ''; }
+function sheetDay(t) { return t ? uiDay(t) : ''; }
 function sheetExt(url, label, cls = '') {
   return `<a href="${esc(url)}" target="_blank" rel="noopener"${cls ? ` class="${cls}"` : ''}>${esc(label)}${uiIcon('external')}</a>`;
 }
 
 function sheetSourceRow(s, full = false) {
-  const sim = s.match === 'similar' ? ' · same caliber, other reference' : '';
+  const sim = s.match === 'similar' ? ', same caliber, other reference' : '';
   const house = String(s.title || '').match(/^Sold at (.+)/)?.[1]; // auction lots: the day and the house, then the site that lists them
-  const where = house ? `${s.date ? s.date + ' · ' : ''}${house} (${s.site})` : `${s.site || s.title}${s.date ? ` · ${s.date}` : ''}`;
-  return `<li><a href="${esc(s.url)}" target="_blank" rel="noopener"><b class="num">${esc(uiMoney(s.price, s.currency))}</b><span class="ps-kind ${esc(s.kind)}">${esc(SHEET_KIND_WORD[s.kind] || s.kind)}</span><span class="ps-site">${esc(where)}${full ? `<small>${esc((s.title || '') + sim + (s.used === false ? ' · not in the range' : ''))}</small>` : esc(sim)}</span>${uiIcon('external')}</a></li>`;
+  const day = s.date ? uiDay(s.date) : '';
+  const where = house ? `${house}, ${s.site}` : s.site || s.title;
+  return `<li><a href="${esc(s.url)}" target="_blank" rel="noopener"><b class="num">${esc(uiMoney(s.price, s.currency))}</b><span class="ps-kind ${esc(s.kind)}">${esc(SHEET_KIND_WORD[s.kind] || s.kind)}</span><span class="ps-site">${esc(where)}${full ? `<small>${esc([day, house ? '' : s.title, sim.slice(2), s.used === false ? 'not in the range' : ''].filter(Boolean).join(', '))}</small>` : day || sim ? `<small>${esc(day + sim)}</small>` : ''}</span>${uiIcon('external')}</a></li>`;
 }
 
 const SHEET_LEFT_OUT = { other_model: 'other watches', other_caliber: 'other calibers', other_era: 'other periods', other_item: 'clocks', part: 'parts', duplicate: 'duplicates', outlier: 'far-off prices', open_bid: 'open bids', estimate: 'estimates', old_sale: 'old sales', forum: 'forum posts', copy: 'copies', guide: 'price guides', summary: 'overview pages', currency: 'other currencies' };
@@ -147,35 +160,33 @@ export function priceSourceLabel(a) {
   return 'Model estimate';
 }
 
-/** "Source: … ↗" right under the price tag (v2.4). Every price says where it comes from, with a link and the date. */
+/** The evidence behind the price: the first listings with sold or asking, how many were used and left out, and the day. */
 export function priceSourceHtml(a) {
   if (!a || a.engine !== 'precise') return '';
   const cat = a.catalogue, m = a.market, pb = a.price_basis;
   const day = sheetDay(cat?.checked_at || m?.checked_at || a.comps?.checked_at);
-  const when = day ? `<span class="ps-when">checked ${esc(day)}</span>` : '';
+  const when = day ? `checked ${day}` : '';
+  const facts = (...l) => { const x = l.filter(Boolean); return x.length ? `<p class="ps-facts">${x.map((t) => `<span>${esc(t[0].toUpperCase() + t.slice(1))}</span>`).join('')}</p>` : ''; };
+  const search = (l) => (l.length ? `<p class="ps-search"><span>Check it yourself</span>${l.map((x) => sheetExt(x.url, x.site === 'eBay' ? 'eBay sold' : x.site)).join('')}</p>` : '');
   if ((pb === 'catalogue' || pb === 'face_value') && cat?.url) {
-    const what = pb === 'face_value' ? 'Face value (legal tender)' : 'Catalogue guide';
-    return `<div class="psrc" data-src="numista"><p><span class="ps-k">Source</span>${sheetExt(cat.url, `Numista · ${cat.title}`)}</p>
-      <p class="ps-meta">${esc(what)}${pb === 'catalogue' ? ', not a sale' : ''} · ${when}</p></div>`;
+    return `<div class="psrc" data-src="numista"><p>${sheetExt(cat.url, `Numista: ${cat.title}`)}</p>${facts(pb === 'face_value' ? 'Face value (legal tender)' : 'Catalogue guide, not a sale', when)}</div>`;
   }
   if (pb === 'asking_listings' && a.comps?.source?.url) {
-    return `<div class="psrc"><p><span class="ps-k">Source</span>${sheetExt(a.comps.source.url, `eBay · ${a.comps.n} live listings`)}</p><p class="ps-meta">Asking prices, not sold · ${when}</p></div>`;
+    return `<div class="psrc"><p>${sheetExt(a.comps.source.url, `eBay: ${a.comps.n} live listings`)}</p>${facts('Asking prices, not sold', when)}</div>`;
   }
   if (m && (m.status === 'ok' || m.status === 'few') && m.sources?.length) {
-    const few = m.status === 'few';
-    const links = few ? (m.search_links || []).slice(0, 3) : [];
-    return `<div class="psrc" data-src="${few ? 'market-few' : 'market'}"><p><span class="ps-k">Source</span><span>${esc(few ? `${m.found ?? m.sources.length} matching price${(m.found ?? m.sources.length) === 1 ? '' : 's'}, no range` : m.basis_label || 'web prices')}</span></p>
-      ${few && m.message ? `<p class="ps-meta">${esc(m.message)}</p>` : ''}
-      <ul class="ps-list">${m.sources.slice(0, 3).map((s) => sheetSourceRow(s)).join('')}</ul>
-      ${links.length ? `<p class="ps-search">Check it yourself: ${links.map((l) => sheetExt(l.url, l.site === 'eBay' ? 'eBay sold' : l.site)).join(' ')}</p>` : ''}
-      <p class="ps-meta">${m.sources.length > 3 ? `<button type="button" class="ps-all" data-act="allsources">See all ${m.sources.length} sources</button> · ` : ''}${marketCountText(m) ? `${esc(marketCountText(m))} · ` : ''}${m.fx_note ? `${esc(m.fx_note)} · ` : ''}${when}</p></div>`;
+    const few = m.status === 'few', k = m.found ?? m.sources.length;
+    return `<div class="psrc" data-src="${few ? 'market-few' : 'market'}"><p class="ps-head">${esc(few ? `${k} matching price${k === 1 ? '' : 's'}, no range` : m.basis_label || 'web prices')}</p>
+      ${few && m.message ? `<p class="ps-note">${esc(m.message)}</p>` : ''}
+      <ul class="ps-list">${m.sources.slice(0, 3).map((x) => sheetSourceRow(x)).join('')}</ul>
+      ${m.sources.length > 3 ? `<button type="button" class="ps-all" data-act="allsources">See all ${m.sources.length} sources</button>` : ''}
+      ${few ? search((m.search_links || []).slice(0, 3)) : ''}
+      ${facts(marketCountText(m), m.fx_note, when)}</div>`;
   }
   if (m && m.status !== 'ok') {
-    const links = (m.search_links || []).slice(0, 3);
-    return `<div class="psrc none" data-src="market-none"><p><span class="ps-k">Source</span><span>No live prices found</span></p>
-      ${m.reason && m.reason !== 'none' && m.message ? `<p class="ps-meta">${esc(m.message)}</p>` : ''}
-      ${links.length ? `<p class="ps-search">Check it yourself: ${links.map((l) => sheetExt(l.url, l.site === 'eBay' ? 'eBay sold' : l.site)).join(' ')}</p>` : ''}
-      <p class="ps-meta">${when}</p></div>`;
+    return `<div class="psrc none" data-src="market-none"><p class="ps-head">No live prices found</p>
+      ${m.reason && m.reason !== 'none' && m.message ? `<p class="ps-note">${esc(m.message)}</p>` : ''}
+      ${search((m.search_links || []).slice(0, 3))}${facts(when)}</div>`;
   }
   return '';
 }
@@ -187,28 +198,30 @@ export function meltHtml(a) {
   const x = a?.melt;
   if (!x?.value) return '';
   const over = a.value_mid != null && a.currency === x.currency && x.value > a.value_mid;
-  return `<div class="face-value melt">
-    <p class="fv-n">${esc(x.metal[0].toUpperCase() + x.metal.slice(1))} value: ${esc(x.value < 100 ? new Intl.NumberFormat(undefined, { style: 'currency', currency: x.currency }).format(x.value) : uiMoney(x.value, x.currency))}</p>
-    <p class="fv-s">${over ? 'Higher than the catalogue price today, so treat it as the floor.' : 'What the metal alone is worth today: a floor, not a sale price.'}</p>
-    <p class="fv-s">${esc(`${sheetNum(x.weight)} g × ${sheetNum(x.fineness * 1000)}/1000 = ${sheetNum(x.fine_grams)} g fine, at $${sheetNum(x.spot.usd_oz)} per ounce`)} · ${sheetExt(x.source.url, x.source.name)} ${esc(sheetDay(x.spot.at))}, ${esc(x.fx.source)}</p>
-  </div>`;
+  const val = x.value < 100 ? new Intl.NumberFormat(undefined, { style: 'currency', currency: x.currency }).format(x.value) : uiMoney(x.value, x.currency);
+  return foldHtml(`${x.metal[0].toUpperCase() + x.metal.slice(1)} value`, val, `<p>${over ? 'Higher than the catalogue price today, so treat it as the floor.' : 'What the metal alone is worth today: a floor, not a sale price.'}</p>
+    <p class="ps-note">${esc(`${sheetNum(x.weight)} g at ${sheetNum(x.fineness * 1000)}/1000 is ${sheetNum(x.fine_grams)} g of ${x.metal}, at $${sheetNum(x.spot.usd_oz)} per ounce.`)}</p>
+    <p class="ps-search">${sheetExt(x.source.url, x.source.name)}<span>${esc(sheetDay(x.spot.at))}, rate ${esc(x.fx.source)}</span></p>`, { cls: 'melt' });
 }
 
 /** v2.6 catalogue facts that help to check the piece in the hand: weight, size, metal, when it left circulation. */
 export function coinFactsHtml(cat) {
   const mints = cat.mint_status === 'unread' && cat.mints?.length > 1;
-  const row = (k, v) => (v ? `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>` : '');
   const rows = [
-    row('Weight', cat.weight ? `${sheetNum(cat.weight)} g` : ''),
-    row('Diameter', cat.size ? `${sheetNum(cat.size)} mm${cat.thickness ? `, ${sheetNum(cat.thickness)} mm thick` : ''}` : ''),
-    row('Metal', cat.composition),
-    mints ? row('Mint', `${cat.mints.join(', ')}: look for the small letter. Price shown for ${cat.issue?.mint_letter || 'the most common one'}`) : row('Mint', cat.issue?.mint_letter),
-    row('Mintage', cat.issue?.mintage && !mints ? Number(cat.issue.mintage).toLocaleString('en') : ''),
-    row('Legal tender', cat.demonetized ? `No${cat.demonetized_on ? `, ended ${cat.demonetized_on}` : ''}` : ''),
-    row('Made', cat.min_year ? (cat.max_year && cat.max_year !== cat.min_year ? `${cat.min_year} to ${cat.max_year}` : String(cat.min_year)) : ''),
-    row('Series', cat.series), row('Engraver', cat.engravers?.join(', ')), row('Catalogue no.', cat.references?.join(', ')),
-  ].join('');
-  return rows ? `<dl class="facts coin-facts">${rows}</dl>` : '';
+    ['Weight', cat.weight ? `${sheetNum(cat.weight)} g` : ''],
+    ['Diameter', cat.size ? `${sheetNum(cat.size)} mm` : ''],
+    ['Thickness', cat.thickness ? `${sheetNum(cat.thickness)} mm` : ''],
+    ['Made', cat.min_year ? (cat.max_year && cat.max_year !== cat.min_year ? `${cat.min_year} to ${cat.max_year}` : String(cat.min_year)) : ''],
+    ['Mint', mints ? '' : cat.issue?.mint_letter],
+    ['Mintage', cat.issue?.mintage && !mints ? Number(cat.issue.mintage).toLocaleString('en') : ''],
+    ['Metal', cat.composition],
+    ['Legal tender', cat.demonetized ? `No${cat.demonetized_on ? `, ended ${sheetDay(cat.demonetized_on)}` : ''}` : ''],
+    ['Series', cat.series], ['Engraver', cat.engravers?.join(', ')], ['Catalogue numbers', cat.references?.join(', ')],
+  ];
+  const grid = specsHtml(rows, 'coin-facts');
+  if (!grid) return '';
+  const head = [cat.weight ? `${sheetNum(cat.weight)} g` : '', cat.size ? `${sheetNum(cat.size)} mm` : ''].filter(Boolean).join(', ');
+  return foldHtml('Check it in your hand', head, `${mints ? `<p class="tipline">${uiIcon('search')}<span>Look for the small mint letter: ${esc(cat.mints.join(', '))}. The price shown is for ${esc(cat.issue?.mint_letter || 'the most common one')}.</span></p>` : ''}${grid}`);
 }
 
 /** v2.6 sourced facts about the maker, the movement and the reference. Works for every engine and for saved pieces. */
@@ -217,64 +230,56 @@ export function watchRefHtml(a) {
   const c = a.clues || {};
   const w = watchReference({ brand: c.maker || a.maker_or_issuer, model: c.watch_model, name: a.name, ref: c.reference || a.reference, caliber: c.caliber, era: c.era || a.year_or_period });
   if (!w) return '';
-  const src = (s) => `<a class="wr-src" href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.name)}${uiIcon('external')}</a>`;
-  const list = (title, xs) => (xs.length ? `<h4>${title}</h4><ul class="wr-list">${xs.map((x) => `<li>${esc(x.text)} ${src(x.src)}</li>`).join('')}</ul>` : '');
-  const row = (k, v) => (v ? `<dt>${k}</dt><dd>${esc(v)}</dd>` : '');
+  const src = (x) => `<a class="wr-src" href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.name)}${uiIcon('external')}</a>`;
+  const list = (xs) => `<ul class="wr-list">${xs.map((x) => `<li><p>${esc(x.text)}</p>${src(x.src)}</li>`).join('')}</ul>`;
   const k = w.caliber, f = w.reference;
-  const beat = k?.vph ? (k.type === 'quartz' ? `${k.vph.toLocaleString('en')} Hz` : `${k.vph.toLocaleString('en')} beats per hour`) : '';
-  return `<section class="sec watchref" aria-labelledby="sh-wr"><h3 id="sh-wr">What is known about this watch</h3>
-    ${w.conflicts.length ? `<ul class="wr-list wr-warn">${w.conflicts.map((x) => `<li>${uiIcon('triangle-alert', 'b')}<span>${esc(x.text)} ${src(x.src)}</span></li>`).join('')}</ul>` : ''}
-    ${f ? `<h4>Reference ${esc(f.ref)}</h4><p>${esc(`${f.name}, caliber ${f.caliber}, ${f.years[1] ? `${f.years[0]} to ${f.years[1]}` : f.years[0]}. ${f.text}`)} ${src(f.src)}</p>` : ''}
-    ${k ? `<h4>Movement: ${esc(k.maker)} ${esc(k.caliber)}</h4><dl class="facts">${row('Winding', k.type)}${row('Jewels', k.jewels)}${row('Speed', beat)}${row('Runs for', k.reserve_h ? `about ${k.reserve_h} hours` : '')}${row('Diameter', k.diameter_mm ? `${k.diameter_mm} mm` : '')}${row('Made', wrYears(k.years))}</dl>
-      <p>${esc(k.note)} ${src(k.src)}</p>` : ''}
-    ${list('Look out for', w.flags)}${list('How to date it', w.dating)}${list(w.brand ? `About ${esc(w.brand.name)} (${esc(w.brand.country)})` : 'About', w.facts)}
-    <p class="ps-meta">Pages read ${esc(w.checked)}. Compare with the watch in your hand.</p></section>`;
+  const beat = k?.vph ? `${k.vph.toLocaleString('en')} ${k.type === 'quartz' ? 'Hz' : 'per hour'}` : '';
+  const read = `<p class="ps-note">Pages read ${esc(sheetDay(w.checked))}. Compare with the watch in your hand.</p>`;
+  return `${w.conflicts.length ? `<ul class="wr-list wr-warn">${w.conflicts.map((x) => `<li>${uiIcon('triangle-alert', 'b')}<div><p>${esc(x.text)}</p>${src(x.src)}</div></li>`).join('')}</ul>` : ''}
+    ${w.flags.length ? foldHtml('Look out for', w.flags.length > 1 ? `${w.flags.length} points` : '', list(w.flags), { open: true }) : ''}
+    ${f ? foldHtml('Reference', f.ref, `<p>${esc(`${f.name}, caliber ${f.caliber}, ${f.years[1] ? `${f.years[0]} to ${f.years[1]}` : f.years[0]}. ${f.text}`)}</p>${src(f.src)}`) : ''}
+    ${k ? foldHtml('Movement', `${k.maker} ${k.caliber}`, `${specsHtml([['Winding', k.type], ['Jewels', k.jewels], ['Beats', beat], ['Runs for', k.reserve_h ? `about ${k.reserve_h} h` : ''], ['Diameter', k.diameter_mm ? `${k.diameter_mm} mm` : ''], ['Made', wrYears(k.years)]])}<p>${esc(k.note)}</p>${src(k.src)}`) : ''}
+    ${w.dating.length ? foldHtml('How to date it', '', list(w.dating)) : ''}
+    ${w.facts.length ? foldHtml(w.brand ? `About ${w.brand.name}` : 'About the maker', w.brand?.country || '', list(w.facts) + read) : ''}`;
 }
 
-/** Precise engine block: face value, Numista prices by grade, eBay listings or the "coming soon" note. Empty for other engines. */
+/** Precise engine block: catalogue match, prices by grade, metal value, facts to check, eBay listings. Empty for other engines. */
 export function preciseHtml(a) {
   if (!a || a.engine !== 'precise') return '';
   const out = [];
   const cat = a.catalogue, gp = a.grade_prices, comps = a.comps;
-  const rf = readFieldsHtml(a);
-  if (rf) out.push(rf);
   if (cat) {
     const issue = cat.issue, mintUnread = cat.mint_status === 'unread';
-    const meta = [cat.issuer, issue?.year, issue?.mint_letter && !mintUnread ? `mint ${issue.mint_letter}` : '', issue?.mintage && !mintUnread ? `mintage ${Number(issue.mintage).toLocaleString('en')}` : '', cat.composition].filter(Boolean);
-    out.push(`<div class="cat-id">
-      ${cat.obverse_thumbnail ? `<img src="${esc(cat.obverse_thumbnail)}" alt="Catalogue picture, obverse" width="64" height="64" loading="lazy" referrerpolicy="no-referrer">` : ''}
-      ${cat.reverse_thumbnail ? `<img src="${esc(cat.reverse_thumbnail)}" alt="Catalogue picture, reverse" width="64" height="64" loading="lazy" referrerpolicy="no-referrer">` : ''}
-      <p>${cat.exact ? `<span class="cat-exact">${uiIcon('check', 'b')}Exact match${issue?.year ? `, ${esc(issue.year)} issue` : ''}</span>` : ''}<b>${esc(cat.title)}</b>${meta.map((m) => `<small>${esc(m)}</small>`).join('')}${cat.exact && cat.why ? `<small>Told apart by: ${esc(cat.why)}</small>` : ''}</p>
-    </div>`);
+    const meta = [placeName(cat.issuer), issue?.year, issue?.mint_letter && !mintUnread ? `mint ${issue.mint_letter}` : ''].filter(Boolean).join(', ');
+    const im = (u, side) => (u ? `<img src="${esc(u)}" alt="Catalogue picture, ${side}" width="64" height="64" loading="lazy" referrerpolicy="no-referrer">` : '');
+    out.push(`<section class="sec cat-id">
+      <div class="cat-imgs">${im(cat.obverse_thumbnail, 'obverse')}${im(cat.reverse_thumbnail, 'reverse')}</div>
+      <div>${cat.exact ? `<p class="cat-exact">${uiIcon('check', 'b')}Exact match${issue?.year ? `, ${esc(issue.year)} issue` : ''}</p>` : '<h3 class="lbl">Catalogue match</h3>'}${cat.exact && titleParts(a).title === cat.title ? '' : `<p><b>${esc(cat.title)}</b></p>`}${meta && !(cat.exact && titleParts(a).title === cat.title) ? `<p class="ps-note">${esc(meta)}</p>` : ''}${cat.exact && cat.why ? `<p class="ps-note">Told apart by: ${esc(cat.why)}</p>` : ''}</div>
+    </section>`);
   }
-  if (a.melt?.value) out.push(meltHtml(a));
-  if (a.face_value && a.face_value.value != null) {
+  if (a.face_value?.value != null && a.price_basis !== 'face_value') {
     const fv = uiMoney(a.face_value.value, a.face_value.currency || a.currency);
-    out.push(`<div class="face-value${a.price_basis === 'face_value' ? ' rules' : ''}">
-      <p class="fv-n">Face value: ${esc(fv)}</p>
-      <p class="fv-s">${a.price_basis === 'face_value' ? `Everyday circulation coin, worth its face value. Don't pay more than ${esc(fv)}.` : 'The catalogue price for your grade is higher than face value, so Loupe uses the catalogue price.'}</p>
-    </div>`);
+    out.push(foldHtml('Face value', fv, '<p>The catalogue price for your grade is higher than face value, so Loupe uses the catalogue price.</p>'));
   }
   if (gp?.prices?.length) {
-    out.push(`<table class="grades">
-      <caption>Price by grade <span>${cat?.url ? `Source: ${sheetExt(cat.url, 'Numista')}` : 'Numista price guide'}, ${esc(gp.currency)}${cat?.checked_at ? `, ${esc(sheetDay(cat.checked_at))}` : ''}</span></caption>
+    const mine = gp.prices.find((p) => p.grade === gp.grade);
+    out.push(foldHtml('Price by grade', mine ? `${mine.grade.toUpperCase()} ${uiMoney(mine.price, gp.currency)}` : '', `<table class="grades">
+      <caption class="vh">Price by grade, ${esc(gp.currency)}</caption>
       <thead class="vh"><tr><th scope="col">Grade</th><th scope="col">Catalogue price</th></tr></thead>
       <tbody>${gp.prices.map((p) => {
         const on = p.grade === gp.grade;
-        return `<tr${on ? ' class="on" aria-current="true"' : ''}><th scope="row"><abbr title="${esc(SHEET_GRADE_NAME[p.grade] || p.grade)}">${esc(p.grade.toUpperCase())}</abbr><span class="gname">${esc(SHEET_GRADE_NAME[p.grade] || '')}</span>${on ? '<span class="yours">Your piece</span>' : ''}</th><td>${esc(uiMoney(p.price, gp.currency))}</td></tr>`;
-      }).join('')}</tbody></table>`);
-  } else if (cat) out.push('<p class="muted">Numista has no prices for this issue yet.</p>');
+        return `<tr${on ? ' class="on" aria-current="true"' : ''}><th scope="row"><b>${esc(p.grade.toUpperCase())}</b><span class="gname">${esc(SHEET_GRADE_NAME[p.grade] || '')}</span>${on ? '<span class="yours">Yours</span>' : ''}</th><td>${esc(uiMoney(p.price, gp.currency))}</td></tr>`;
+      }).join('')}</tbody></table>
+      <p class="ps-search">${cat?.url ? sheetExt(cat.url, 'Numista') : '<span>Numista price guide</span>'}<span>${esc([gp.currency, cat?.checked_at ? `checked ${sheetDay(cat.checked_at)}` : ''].filter(Boolean).join(', '))}</span></p>`, { open: a.price_basis === 'catalogue' }));
+  } else if (cat) out.push('<p class="sec ps-note">Numista has no prices for this issue yet.</p>');
+  if (a.melt?.value) out.push(meltHtml(a));
   if (cat) out.push(coinFactsHtml(cat));
   if (comps) {
-    out.push(`<div class="comps-box"><h4>Live listings <span>asking prices, not sold</span></h4>
-      <p class="comps-sum num">${esc(comps.n)} listings${comps.median != null ? ` · median ${esc(uiMoney(comps.median, comps.currency))} · ${esc(uiMoney(comps.low, comps.currency))}–${esc(uiMoney(comps.high, comps.currency))}` : ''}</p>
-      ${comps.items?.length ? `<ul class="comps">${comps.items.map((it) => `<li><a href="${esc(it.url)}" target="_blank" rel="noopener"><b class="num">${esc(uiMoney(it.price, it.currency))}</b><span>${esc(it.title)}${it.condition ? `<small>${esc(it.condition)}</small>` : ''}</span>${uiIcon('external')}</a></li>`).join('')}</ul>` : ''}
-      <p class="src-line">Source: eBay${comps.marketplace ? ` (${esc(comps.marketplace)})` : ''}${comps.checked_at ? `, checked ${esc(String(comps.checked_at).slice(0, 10))}` : ''}.</p></div>`);
-  } else if (a.comps_status === 'not_configured' && !a.market) {
-    out.push(`<p class="comps-soon">${uiIcon('clock')}<span><b>eBay price comparisons: coming soon.</b> For now Loupe shows ${cat ? 'the Numista catalogue price' : 'what the photo shows, with no price'}.</span></p>`);
+    out.push(foldHtml('Live listings', comps.median != null ? `median ${uiMoney(comps.median, comps.currency)}` : String(comps.n), `<p>${esc(comps.n)} asking prices, not sold${comps.low != null ? `: ${esc(uiMoney(comps.low, comps.currency))} to ${esc(uiMoney(comps.high, comps.currency))}` : ''}.</p>
+      ${comps.items?.length ? `<ul class="ps-list full">${comps.items.map((it) => `<li><a href="${esc(it.url)}" target="_blank" rel="noopener"><b class="num">${esc(uiMoney(it.price, it.currency))}</b><span class="ps-site">${esc(it.title)}${it.condition ? `<small>${esc(it.condition)}</small>` : ''}</span>${uiIcon('external')}</a></li>`).join('')}</ul>` : ''}
+      <p class="ps-note">Source: eBay${comps.marketplace ? ` (${esc(comps.marketplace)})` : ''}${comps.checked_at ? `, checked ${esc(sheetDay(comps.checked_at))}` : ''}.</p>`));
   }
-  if (!out.length) return '';
-  return `<section class="sec precise" aria-labelledby="sh-cat"><h3 id="sh-cat">${cat ? 'Catalogue value' : 'Market data'}</h3>${out.join('\n')}</section>`;
+  return out.join('\n');
 }
 
 /** Full source list (bottom of the sheet). Market sources show price, sold/asking and date; searches are labelled as searches. */
@@ -285,63 +290,153 @@ export function sourcesListHtml(a) {
     const extra = (a.sources || []).filter((s) => !(m.sources || []).some((x) => x.url === s.url));
     return `${rows ? `<ul class="ps-list full">${rows}</ul>` : '<p class="muted">No live prices found for this model.</p>'}
       ${extra.length ? `<ul class="src">${extra.map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title || s.url)}</a></li>`).join('')}</ul>` : ''}
-      ${m.search_links?.length ? `<p class="ps-search">Search it yourself: ${m.search_links.map((l) => sheetExt(l.url, l.title)).join(' ')}</p>` : ''}
-      <p class="ps-meta">${esc(m.provider ? `Found by ${m.provider}` : '')}${m.checked_at ? ` · checked ${esc(sheetDay(m.checked_at))}` : ''}</p>`;
+      ${m.search_links?.length ? `<p class="ps-search"><span>Search it yourself</span>${m.search_links.map((l) => sheetExt(l.url, l.title)).join('')}</p>` : ''}
+      <p class="ps-note">${esc([m.provider ? `Found by ${m.provider}` : '', m.checked_at ? `checked ${sheetDay(m.checked_at)}` : ''].filter(Boolean).join(', '))}</p>`;
   }
   return a?.sources?.length ? `<ul class="src">${a.sources.slice(0, 8).map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title || s.url)}</a></li>`).join('')}</ul>` : `<p class="muted">No live sources for this answer. Treat the range as a model estimate.</p>`;
 }
 
-function sheetPct(x) { return x == null ? '—' : Math.round(x) + ' %'; }
+const SHEET_ENGINE = { demo: 'Sample results', precise: 'Precise (Numista and web prices)', claude: 'Claude', gemini: 'Gemini', openrouter: 'OpenRouter' };
 
-/** createSheet(rootEl) -> {show(appraisal, deal, opts), showTray(tray, onPick), snap(s), hide(), onSnap(cb), focusCheck(i), setSaved(b)} */
+function sheetAskForm(a, { label, btn, cls }) {
+  return `<form class="inlineask ${cls}" data-form="ask"><label class="askbox"><span class="ask-l">${label}</span><span class="cur" aria-hidden="true">${esc(sheetCurSymbol(a.currency))}</span><input name="ask" inputmode="decimal" autocomplete="off" enterkeyhint="done" value="${a.ask ?? ''}"></label><button class="btn ${cls === 'first' ? 'pri' : ''}" type="submit">${btn}</button></form>`;
+}
+
+function sheetHeadHtml(a) {
+  const t = titleParts(a);
+  return `<header class="sh-head"><h2 class="sh-title" tabindex="-1">${esc(t.title)}</h2>${t.sub ? `<p class="sh-sub">${esc(t.sub)}</p>` : ''}</header>`;
+}
+
+/** What must be readable without touching the sheet: name, verdict or price field, resale, source. */
+export function peekHtml(a, deal) {
+  const v = deal?.verdict, c = a.currency, priced = a.value_mid != null;
+  const small = v && v !== 'CANT_TELL' && a.ask != null ? `Asking ${uiMoney(a.ask, c)}` : ''; // the line below says why
+  return `<div class="sheet-peek">
+    ${sheetHeadHtml(a)}
+    ${v ? stampHtml(v, small) : ''}
+    ${v && v !== 'BUY' ? `<p class="verline">${esc(verdictLine(deal, a))}</p>` : ''}
+    ${yearCheckHtml(a)}
+    ${priced || !priceSourceHtml(a) ? `<div class="ticket">${keyNumsHtml(a, deal)}${basisLineHtml(a)}</div>` : ''}
+    ${priced && (v == null || a.ask == null) && a.price_basis !== 'face_value' ? sheetAskForm(a, { label: 'Asking price', btn: 'Get verdict', cls: 'first' }) : ''}
+    ${!priced && priceSourceHtml(a) ? `<div class="ticket">${priceSourceHtml(a)}</div>` : ''}
+  </div>`;
+}
+
+export function detailHtml(a, deal, opts = {}) {
+  const c = a.currency, checks = a.checks || [], priced = a.value_mid != null;
+  const plat = FEES.platforms[deal?.platform]?.label || 'eBay';
+  const roi = deal?.roi == null ? null : Math.round(deal.roi * 100);
+  const bad = checks.filter((k) => k.status === 'warn' || k.status === 'fail').length;
+  const deals = deal?.max_pay > 0 && a.price_basis !== 'face_value';
+  const prices = [['Dealer pays you', a.dealer_buy_price], ['Private sale', a.private_sale_price], ['Shop asking', a.retail_ask_price]].filter(([, v]) => v != null);
+  const lists = [['What moves the price', a.value_drivers], ['Check before buying', a.authenticity_checks], ['Where to sell', a.where_to_sell], ['Photos that would help', a.photos_to_add]].filter(([, l]) => l?.length);
+  const nSrc = a.market?.sources?.length || a.sources?.length || 0;
+  const cond = condShort(a);
+  return `
+  <p class="disc">Estimate, not an appraisal. Check sold listings before big buys.</p>
+  <section class="sec" aria-label="Deal">
+    ${a.ask != null || !priced ? sheetAskForm(a, { label: 'Asking price', btn: a.ask != null ? 'Update' : 'Add', cls: 'edit' }) : ''}
+    ${deals && a.ask != null ? `<dl class="dealline"><div><dt>Open at</dt><dd>${esc(uiMoney(deal.open_with, c))}</dd></div>${deal.profit != null ? `<div><dt>${deal.profit < 0 ? 'Loss' : 'Profit'}</dt><dd>≈ ${esc(uiMoney(Math.abs(deal.profit), c))}</dd></div>` : ''}${roi != null && roi <= 300 ? `<div><dt>Return</dt><dd>${roi} %</dd></div>` : ''}</dl>` : ''}
+    ${rangeBarHtml(a, deal)}
+    ${fxNoteHtml(a)}
+    ${deal?.hint ? `<p class="hintq">${esc(deal.hint)}</p>` : ''}
+    ${a.summary ? `<p class="summary">${esc(a.summary)}</p>` : ''}
+    ${a.notice === 'no_credits' ? '<p class="hintq" role="note">Live prices need credits. Showing a model estimate.</p>' : ''}
+    ${priced ? priceSourceHtml(a) : ''}
+  </section>
+  ${deals ? foldHtml('How we got your limit', uiMoney(deal.max_pay, c), `<dl class="maths">
+      <dt>Price source</dt><dd>${esc(priceSourceLabel(a)).replace(/ %/g, '&nbsp;%')}</dd>
+      <dt>Price used, between low and middle</dt><dd>${esc(uiMoney(deal.basis, c))}</dd>
+      <dt>${esc(plat)} fees</dt><dd>${deal.fee_pct != null ? deal.fee_pct.toFixed(1).replace(/\.0$/, '') + ' %' : '—'}</dd>
+      <dt>Shipping</dt><dd>${esc(uiMoney(deal.shipping, c))}</dd>
+      <dt>You would net</dt><dd>${esc(uiMoney(deal.net, c))}</dd>
+      <dt>Target return</dt><dd>${Math.round((deal.target_roi ?? 0.5) * 100)} %</dd>
+      <dt>Your limit: net ÷ (1 + return)</dt><dd>${esc(uiMoney(deal.max_pay, c))}</dd></dl>
+      <p class="ps-note">Fees checked ${esc(uiDay(FEES.checked))}. Change them in Settings.</p>`, { cls: 'how' }) : ''}
+  ${preciseHtml(a)}
+  ${checks.length ? foldHtml('Originality', bad ? `${bad} to check` : a.original_pct != null ? `${a.original_pct} %` : '', `${bad && a.original_pct != null ? `<p>${a.original_pct} % original by the checks below.</p>` : ''}<ol class="checks">${checks.map((k, i) => {
+      const m = CHECK_META[k.status] || CHECK_META.unknown;
+      return `<li><button type="button" data-check="${i}" class="cst-${k.status}" aria-label="Check ${i + 1}: ${esc(k.label)}, ${esc(m.word)}">
+        <span class="cnum">${i + 1}</span><span class="ct"><b>${esc(k.label)}</b>${k.note ? `<small>${esc(k.note)}</small>` : ''}</span>${uiIcon(m.icon)}</button></li>`;
+    }).join('')}</ol>`, { open: bad > 0, id: 'sh-orig', tone: bad ? 'warn' : 'ok' }) : ''}
+  ${a.condition_grade || a.condition_notes?.length || cond ? foldHtml('Condition', cond, `${a.condition_grade ? `<p>${esc(a.condition_grade)}</p>` : ''}${a.condition_notes?.length ? sheetList(a.condition_notes) : ''}`) : ''}
+  ${watchRefHtml(a)}
+  ${foldHtml('How sure is the name', a.confidence_pct != null ? `${a.confidence_pct} %` : a.confidence || '', `${readFieldsHtml(a)}<dl class="facts">
+      ${a.maker_or_issuer ? `<dt>Maker</dt><dd>${esc(placeName(a.maker_or_issuer))}</dd>` : ''}
+      ${a.reference ? `<dt>Reference</dt><dd>${esc(a.reference)}</dd>` : ''}
+      ${a.year_or_period && !a.fields?.year ? `<dt>Year</dt><dd>${esc(a.year_or_period)}</dd>` : ''}
+      ${a.confidence ? `<dt>Confidence</dt><dd>${esc(a.confidence[0].toUpperCase() + a.confidence.slice(1))}</dd>` : ''}
+      ${a.engine ? `<dt>Read by</dt><dd>${esc(SHEET_ENGINE[a.engine] || a.engine)}</dd>` : ''}</dl>
+      <button type="button" class="btn ghost" data-act="report">${uiIcon('flag')}Report wrong name</button>`)}
+  ${prices.length ? foldHtml('Other prices', '', specsHtml(prices.map(([k, v]) => [k, uiMoney(v, c)]))) : ''}
+  ${lists.map(([t, l]) => foldHtml(t, l.length > 1 ? String(l.length) : '', sheetList(l))).join('')}
+  ${foldHtml('All price sources', nSrc ? String(nSrc) : 'None', sourcesListHtml(a), { id: 'sh-srcsec' })}
+  ${foldHtml('Your notes', opts.notes ? 'Added' : '', `<div class="field"><label for="sh-notes">What you know (optional)</label>
+      <textarea id="sh-notes" rows="2" placeholder="e.g. box and papers, serviced 2019, serial on back">${esc(opts.notes || '')}</textarea></div>`)}
+  ${opts.canSplit ? `<button type="button" class="btn ghost" data-act="split">${uiIcon('layers')}Several pieces in this photo? List them</button>` : ''}
+  <p class="disc end">Authenticate anything valuable with a specialist (watchmaker, PCGS/NGC, PMG).</p>`;
+}
+
+const SHEET_STEPS = [['name', 'What it is'], ['orig', 'Originality'], ['cond', 'Condition'], ['resale', 'Resale price']];
+
+/** createSheet(rootEl) -> scanning(text), stage(partial), status(text), show(a, deal, opts), error(err, onRetry), host(cls), idle(html),
+ *  snap('peek'|'full'), hide(), onSnap(cb), focusCheck(i), top (px of its top edge at peek) */
 export function createSheet(rootEl) {
   rootEl.classList.add('sheet');
-  rootEl.setAttribute('aria-label', 'Details');
-  rootEl.innerHTML = `<button type="button" class="sheet-handle" aria-label="Expand details" aria-expanded="false"><i></i></button><div class="sheet-body" tabindex="-1"></div>`;
+  rootEl.setAttribute('aria-label', 'Result');
+  rootEl.innerHTML = `<button type="button" class="sheet-handle" aria-label="Show all details" aria-expanded="false"><i></i></button><div class="sheet-body" tabindex="-1"></div>`;
   const handle = rootEl.querySelector('.sheet-handle');
   const body = rootEl.querySelector('.sheet-body');
   const mq = matchMedia('(min-width: 960px)');
-  let current = 'hidden';
+  let current = 'hidden', cur = null, timer = 0, peekPx = 0, room = 0; // room = px a group's photo needs from the top
   const snapSubs = new Set();
-  let cur = null; // {a, deal, opts}
+  const fullPx = () => Math.round(SHEET_FULL * innerHeight);
+  const barH = () => document.getElementById('actbar')?.offsetHeight || 72;
 
-  function heightFor(s) { return s === 'hidden' ? 0 : (SHEET_SNAPS[s] || 0.3) * innerHeight; }
+  /** Peek ends right after the price and its source; a group shows the photo above and at least two rows below. */
+  function measure() {
+    const p = body.querySelector('.sheet-peek');
+    const H = innerHeight;
+    const want = rootEl.dataset.kind === 'group' ? Math.max(H * 0.5, H - room) : (p ? p.offsetHeight + 40 + barH() : H * 0.4);
+    peekPx = Math.round(clamp(want, H * (rootEl.dataset.kind === 'scan' ? 0.2 : 0.34), H * 0.66));
+    return peekPx;
+  }
+  const heightFor = (s) => (s === 'hidden' ? 0 : s === 'full' ? fullPx() : measure());
   function applySnap(s) {
     current = s;
-    const full = SHEET_SNAPS.full * innerHeight;
-    rootEl.style.setProperty('--sheet-y', s === 'hidden' ? '100%' : `${Math.round(full - heightFor(s))}px`);
-    handle.setAttribute('aria-expanded', String(s === 'full' || s === 'half'));
-    handle.setAttribute('aria-label', s === 'full' ? 'Collapse details' : 'Expand details');
+    const h = heightFor(s);
+    rootEl.style.setProperty('--sheet-y', s === 'hidden' ? '100%' : `${fullPx() - h}px`);
+    rootEl.style.setProperty('--sheet-cut', s === 'peek' ? `${fullPx() - h}px` : '0px'); // the part of the body below the screen
+    handle.setAttribute('aria-expanded', String(s === 'full'));
+    handle.setAttribute('aria-label', s === 'full' ? 'Show the photo again' : 'Show all details');
     rootEl.dataset.snap = s;
     snapSubs.forEach((cb) => { try { cb(s); } catch {} });
   }
 
-  // Drag: follows the finger, snaps to the nearest stop on release.
+  // Drag: follows the finger, then settles on the nearest stop (a flick counts more than the distance).
   let drag = null;
   function onDown(e) {
     if (mq.matches || current === 'hidden') return;
-    if (e.target.closest('input,textarea,select,a,button:not(.sheet-handle)')) return;
-    if (e.currentTarget === body && body.scrollTop > 0) return;
-    drag = { y0: e.clientY, h0: heightFor(current), moved: false, id: e.pointerId };
+    if (e.target.closest('input,textarea,select,a,button:not(.sheet-handle)') || (e.target.closest('summary') && current === 'full')) return;
+    if (e.currentTarget === body && (body.scrollTop > 0 || (rootEl.dataset.kind === 'group' && !e.target.closest('.gr-head')))) return;
+    drag = { y0: e.clientY, h0: heightFor(current), moved: false, id: e.pointerId, t: e.timeStamp };
   }
   function onMove(e) {
     if (!drag || e.pointerId !== drag.id) return;
     const dy = drag.y0 - e.clientY;
     if (!drag.moved && Math.abs(dy) < 6) return;
-    if (!drag.moved && current === 'full' && dy > 0 && e.target.closest?.('.sheet-body')) { drag = null; return; }
+    if (!drag.moved && current === 'full' && dy > 0) { drag = null; return; }
     if (!drag.moved) { drag.moved = true; rootEl.classList.add('dragging'); try { e.target.setPointerCapture?.(e.pointerId); } catch {} }
-    const h = clamp(drag.h0 + dy, 0.18 * innerHeight, SHEET_SNAPS.full * innerHeight);
-    rootEl.style.setProperty('--sheet-y', `${Math.round(SHEET_SNAPS.full * innerHeight - h)}px`);
-    drag.h = h;
+    drag.h = clamp(drag.h0 + dy, peekPx * 0.8, fullPx());
+    rootEl.style.setProperty('--sheet-y', `${Math.round(fullPx() - drag.h)}px`);
   }
-  function onUp() {
+  function onUp(e) {
     if (!drag) return;
     rootEl.classList.remove('dragging');
     if (drag.moved && drag.h != null) {
-      const frac = drag.h / innerHeight;
-      const best = Object.entries(SHEET_SNAPS).sort((x, y) => Math.abs(x[1] - frac) - Math.abs(y[1] - frac))[0][0];
-      applySnap(best);
-      drag.suppressClick = true;
+      const d = drag.h - drag.h0, fast = Math.abs(d) / Math.max(1, e.timeStamp - drag.t) > 0.5;
+      applySnap(fast ? (d > 0 ? 'full' : 'peek') : drag.h > (peekPx + fullPx()) / 2 ? 'full' : 'peek');
+      drag.done = true;
       setTimeout(() => { drag = null; }, 0);
       return;
     }
@@ -351,121 +446,34 @@ export function createSheet(rootEl) {
   addEventListener('pointermove', onMove, { passive: true });
   addEventListener('pointerup', onUp);
   addEventListener('pointercancel', onUp);
-  handle.addEventListener('click', () => {
-    if (drag?.suppressClick) return;
-    applySnap(current === 'peek' ? 'half' : current === 'half' ? 'full' : 'peek');
-  });
+  handle.addEventListener('click', () => { if (!drag?.done) applySnap(current === 'full' ? 'peek' : 'full'); });
+  // a tap on a closed fold at peek opens the sheet as well
+  body.addEventListener('focusin', (e) => { if (current === 'peek' && !mq.matches && e.target.closest('.sheet-more') && e.target.matches(':focus-visible')) applySnap('full'); });
+  body.addEventListener('click', (e) => { if (e.target.closest('summary') && current === 'peek' && !mq.matches) applySnap('full'); });
   addEventListener('resize', () => { if (current !== 'hidden') applySnap(current); });
+  document.fonts?.ready?.then(() => { if (current === 'peek') applySnap('peek'); });
+  // a catalogue picture that does not load leaves no broken frame
+  body.addEventListener('error', (e) => { if (e.target.matches?.('.cat-imgs img')) e.target.remove(); }, true);
 
   const fire = (name, detail) => rootEl.dispatchEvent(new CustomEvent('loupe:' + name, { bubbles: true, detail }));
-
-  function peekHtml(a, deal) {
-    const c = a.currency;
-    const v = deal?.verdict;
-    // v2.5: the asking-price call to action already sits on the result card (HUD); here only the field itself.
-    const top = v ? stampHtml(v) : '';
-    const askInline = v == null || a.ask == null
-      ? `<form class="inlineask" data-form="ask"><label class="askbox"><span class="vh">Asking price</span><span class="cur" aria-hidden="true">${esc(sheetCurSymbol(c))}</span><input name="ask" inputmode="decimal" autocomplete="off" placeholder="Asking price" value="${a.ask ?? ''}"></label><button class="btn pri" type="submit">Get verdict</button></form>`
-      : '';
-    return `<div class="sheet-peek">
-      ${top}
-      ${basisLineHtml(a)}
-      ${v && v !== 'BUY' ? `<p class="verline">${esc(verdictLine(deal, a))}</p>` : ''}
-      ${yearCheckHtml(a)}
-      ${askInline}
-      ${keyNumsHtml(a, deal)}
-      ${fxNoteHtml(a)}
-      ${priceSourceHtml(a)}
-      <p class="disc">Estimate, not an appraisal. Check sold listings before big buys.</p>
-    </div>`;
-  }
-
-  function detailHtml(a, deal, opts) {
-    const c = a.currency;
-    const checks = a.checks || [];
-    const plat = FEES.platforms[deal?.platform]?.label || 'eBay';
-    const roiPct = deal?.roi == null ? null : Math.round(deal.roi * 100);
-    const meta = [a.category, a.origin || a.maker_or_issuer, a.year_or_period].filter(Boolean).join(' · ');
-    const notice = a.notice === 'no_credits' ? `<p class="hintq" role="note">Live prices need credits. Showing a model estimate.</p>` : '';
-    const askEdit = a.ask != null ? `<form class="inlineask" data-form="ask" style="margin:0 0 12px"><label class="askbox"><span class="muted" style="white-space:nowrap">Asking price</span><span class="cur" aria-hidden="true">${esc(sheetCurSymbol(c))}</span><input name="ask" inputmode="decimal" autocomplete="off" value="${a.ask}" aria-label="Asking price"></label><button class="btn" type="submit">Update</button></form>` : '';
-    return `
-    <section class="sec" aria-label="Deal">
-      ${askEdit}
-      ${deal?.max_pay > 0 && a.ask != null && a.price_basis !== 'face_value' ? `<div class="dealline"><span>Open at ${esc(uiMoney(deal.open_with, c))}</span>${deal.profit != null ? `<span>Profit ≈ ${esc(uiMoney(deal.profit, c))}</span>` : ''}${roiPct != null && roiPct <= 300 ? `<span>ROI ${roiPct} %</span>` : ''}</div>` : ''}
-      ${deal?.hint ? `<p class="hintq">${esc(deal.hint)}</p>` : ''}
-      ${rangeBarHtml(a, deal)}
-      ${deal?.max_pay > 0 && a.price_basis !== 'face_value' ? `<details class="how"><summary>How we got ${esc(uiMoney(deal.max_pay, c))}${uiIcon('chevron-down')}</summary>
-        <dl>
-          <dt>Price source</dt><dd>${esc(priceSourceLabel(a))}</dd>
-          <dt>Price basis (between low and mid, by confidence)</dt><dd>${esc(uiMoney(deal.basis, c))}</dd>
-          <dt>${esc(plat)} fees</dt><dd>${deal.fee_pct != null ? deal.fee_pct.toFixed(1).replace(/\.0$/, '') + ' %' : '—'}</dd>
-          <dt>Shipping</dt><dd>${esc(uiMoney(deal.shipping, c))}</dd>
-          <dt>You'd net</dt><dd>${esc(uiMoney(deal.net, c))}</dd>
-          <dt>Target return</dt><dd>${Math.round((deal.target_roi ?? 0.5) * 100)} %</dd>
-          <dt>Pay up to = net ÷ (1 + return)</dt><dd>${esc(uiMoney(deal.max_pay, c))}</dd>
-        </dl>
-        <p>Fees checked ${esc(FEES.checked)}. Change them in Settings.</p></details>` : ''}
-      ${a.summary ? `<p class="summary">${esc(a.summary)}</p>` : ''}
-      ${notice}
-    </section>
-    ${preciseHtml(a)}
-    ${watchRefHtml(a)}
-    ${checks.length ? `<section class="sec" aria-labelledby="sh-orig"><h3 id="sh-orig">Originality${a.original_pct != null ? ` · ${a.original_pct} %` : ''}</h3>
-      <ol class="checks">${checks.map((k, i) => {
-        const m = CHECK_META[k.status] || CHECK_META.unknown;
-        return `<li><button type="button" data-check="${i}" class="cst-${k.status}" aria-label="Check ${i + 1}: ${esc(k.label)}, ${esc(m.word)}">
-          <span class="cnum">${i + 1}</span><span class="ct"><b>${esc(k.label)}</b>${k.note ? `<small>${esc(k.note)}</small>` : ''}</span>${uiIcon(m.icon)}</button></li>`;
-      }).join('')}</ol></section>` : ''}
-    <section class="sec" aria-labelledby="sh-cond"><h3 id="sh-cond">Condition</h3>
-      <p><b>${esc(a.condition_grade || '—')}</b>${a.condition_pct != null ? ` <span class="muted num">· ${a.condition_pct} %</span>` : ''}</p>
-      ${a.condition_notes?.length ? sheetList(a.condition_notes) : ''}</section>
-    <section class="sec" aria-labelledby="sh-id"><h3 id="sh-id">Identification</h3>
-      <p class="sec-title">${esc(a.name || 'Unidentified piece')}</p>
-      ${meta ? `<p class="muted">${esc(meta)}</p>` : ''}
-      <dl class="facts" style="margin-top:12px">
-        ${a.maker_or_issuer ? `<dt>Maker</dt><dd>${esc(a.maker_or_issuer)}</dd>` : ''}
-        ${a.reference ? `<dt>Reference</dt><dd>${esc(a.reference)}</dd>` : ''}
-        ${a.year_or_period ? `<dt>Year</dt><dd>${esc(a.year_or_period)}</dd>` : ''}
-        <dt>Confidence</dt><dd>${esc(a.confidence ? a.confidence[0].toUpperCase() + a.confidence.slice(1) : '—')}${a.confidence_pct != null ? ` (${a.confidence_pct} %)` : ''}</dd>
-        ${a.engine ? `<dt>Engine</dt><dd>${esc(({ demo: 'Demo, sample results', precise: 'Precise (Numista catalogue)', claude: 'Claude', gemini: 'Gemini', openrouter: 'OpenRouter' })[a.engine] || a.engine)}</dd>` : ''}
-      </dl></section>
-    <section class="sec" aria-labelledby="sh-pr"><h3 id="sh-pr">Prices</h3>
-      <div class="prices">
-        <div><small>Dealer pays you</small><b>${esc(uiMoney(a.dealer_buy_price, c))}</b></div>
-        <div><small>Private sale</small><b>${esc(uiMoney(a.private_sale_price, c))}</b></div>
-        <div><small>Shop asking</small><b>${esc(uiMoney(a.retail_ask_price, c))}</b></div>
-      </div></section>
-    <div class="cols">
-      <section class="sec" aria-labelledby="sh-vd"><h3 id="sh-vd">What moves the price</h3>${sheetList(a.value_drivers)}</section>
-      <section class="sec" aria-labelledby="sh-ac"><h3 id="sh-ac">Check before buying</h3>${sheetList(a.authenticity_checks)}</section>
-      <section class="sec" aria-labelledby="sh-ws"><h3 id="sh-ws">Where to sell</h3>${sheetList(a.where_to_sell)}</section>
-      <section class="sec" aria-labelledby="sh-pa"><h3 id="sh-pa">Photos that would help</h3>${sheetList(a.photos_to_add)}</section>
-    </div>
-    <section class="sec" aria-labelledby="sh-src" id="sh-srcsec"><h3 id="sh-src">Price sources</h3>
-      ${sourcesListHtml(a)}</section>
-    <section class="sec">
-      <div class="field"><label for="sh-notes">What you know (optional)</label>
-      <textarea id="sh-notes" rows="2" placeholder="e.g. box and papers, serviced 2019, serial on back">${esc(opts.notes || '')}</textarea></div>
-    </section>
-    <section class="sec" aria-label="Actions">
-      <div class="acts">
-        ${opts.saved ? `<button type="button" class="btn" data-act="remove">${uiIcon('trash')}Remove from collection</button>` : `<button type="button" class="btn pri" data-act="save">${uiIcon('bookmark', 'b')}Save</button>`}
-        <button type="button" class="btn" data-act="again">${uiIcon('camera')}Scan another</button>
-        ${opts.fromTray ? `<button type="button" class="btn" data-act="backtray">${uiIcon('chevron-left')}Back to tray</button>` : ''}
-      </div>
-      <div class="acts">
-        <button type="button" class="btn ghost" data-act="report">${uiIcon('flag')}Report wrong ID</button>
-        <button type="button" class="btn ghost" data-act="share">${uiIcon('share')}Share verdict</button>
-      </div>
-      <p class="disc" style="margin-top:12px">Estimate, not an appraisal. Check sold listings before big buys. Authenticate anything valuable with a specialist (watchmaker, PCGS/NGC, PMG).</p>
-    </section>`;
+  const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const clearTimer = () => { clearInterval(timer); timer = 0; };
+  function kind(k, html) {
+    clearTimer();
+    rootEl.classList.remove('is-idle');
+    rootEl.dataset.kind = k;
+    if (html != null) body.innerHTML = html;
+    body.scrollTop = 0;
   }
 
   function wire() {
     body.querySelectorAll('[data-act]').forEach((b) => b.addEventListener('click', () => {
       if (b.dataset.act === 'allsources') {
-        applySnap(mq.matches ? current : 'full');
-        body.querySelector('#sh-srcsec')?.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+        const d = body.querySelector('#sh-srcsec');
+        if (d) d.open = true;
+        applySnap('full');
+        d?.scrollIntoView({ block: 'start', behavior: calm() ? 'auto' : 'smooth' });
+        d?.querySelector('summary').focus({ preventScroll: true });
         return;
       }
       fire(b.dataset.act, { appraisal: cur?.a, deal: cur?.deal, button: b });
@@ -473,12 +481,13 @@ export function createSheet(rootEl) {
     body.querySelectorAll('[data-check]').forEach((b) => b.addEventListener('click', () => {
       const i = +b.dataset.check;
       api.focusCheck(i, true);
+      if (cur?.a.checks?.[i]?.box_2d) applySnap('peek'); // show it on the photo
       fire('check', { i });
     }));
     body.querySelectorAll('[data-year]').forEach((b) => b.addEventListener('click', () => fire('year', { year: b.dataset.year })));
     body.querySelectorAll('[data-year-other]').forEach((b) => b.addEventListener('click', () => {
       const f = b.closest('.yearchk')?.querySelector('[data-year-form]');
-      if (f) { f.hidden = false; f.querySelector('input').focus(); }
+      if (f) { f.hidden = false; if (current === 'peek') applySnap('peek'); f.querySelector('input').focus(); }
     }));
     body.querySelectorAll('[data-year-form]').forEach((f) => f.addEventListener('submit', (e) => {
       e.preventDefault();
@@ -487,8 +496,9 @@ export function createSheet(rootEl) {
     }));
     body.querySelectorAll('[data-form=ask]').forEach((f) => f.addEventListener('submit', (e) => {
       e.preventDefault();
-      const v = parseFloat(String(f.ask.value).replace(/[^\d.]/g, ''));
-      if (!Number.isFinite(v)) { f.ask.focus(); return; }
+      const v = parseFloat(String(f.ask.value).replace(/[^\d.,]/g, '').replace(',', '.'));
+      if (!Number.isFinite(v)) { f.ask.setAttribute('aria-invalid', 'true'); f.ask.focus(); return; }
+      f.ask.blur();
       fire('ask', { ask: v });
     }));
     const n = body.querySelector('#sh-notes');
@@ -496,48 +506,82 @@ export function createSheet(rootEl) {
   }
 
   const api = {
-    show(a, deal, opts = {}) {
-      cur = { a, deal, opts };
-      rootEl.classList.remove('is-idle');
-      rootEl.dataset.kind = 'result';
-      body.innerHTML = peekHtml(a, deal) + detailHtml(a, deal, opts);
-      wire();
-      if (current === 'hidden' || rootEl.dataset.was === 'tray') applySnap('peek');
-      rootEl.dataset.was = 'result';
-      body.scrollTop = 0;
-    },
-    showTray(tray, onPick) {
+    /** The empty ticket: the four answers fill in where they will stay. */
+    scanning(text) {
       cur = null;
-      rootEl.classList.remove('is-idle');
-      rootEl.dataset.kind = 'tray';
-      const c = tray.currency;
-      const items = tray.items.slice().sort((x, y) => (y.best - x.best) || ((y.score ?? 0) - (x.score ?? 0)));
-      body.innerHTML = items.length ? `<div class="sheet-peek">
-        <p class="sec-title" style="font-size:24px">${esc(tray.items.length)} pieces, best first</p>
-        <p class="muted" style="margin-bottom:12px">Tap a piece to check it up close.</p>
-        <ul class="trayrows">${items.map((it) => `<li><button type="button" data-id="${esc(it.id)}" class="${it.best ? 'best' : ''}">
-          <span class="tnum" aria-hidden="true">${esc(it.label)}</span>
-          <span class="tt"><b>${esc(it.guess || 'Unknown piece')}</b><small>est ${esc(rangeText(it.est_low, it.est_high, c))}${it.note ? ' · ' + esc(it.note.replace(/^Check this one:\s*/i, '')) : ''}</small>
-          ${it.best ? `<span class="flag">${uiIcon('flag')}Check this one</span>` : ''}</span>${uiIcon('chevron-right')}</button></li>`).join('')}</ul>
-        <p class="disc" style="margin-top:12px">Quick guesses from one photo. Scan a piece up close for a verdict.</p></div>`
-        : `<div class="sheet-peek"><div class="noask">${uiIcon('scan')}<span>No pieces found. Move closer and try again.</span></div></div>`;
-      body.querySelectorAll('[data-id]').forEach((b) => b.addEventListener('click', () => onPick?.(tray.items.find((x) => x.id === b.dataset.id))));
-      rootEl.dataset.was = 'tray';
+      kind('scan', `<div class="sheet-peek"><header class="sh-head"><p class="sh-title" data-f="name">${esc(text)}</p><p class="sh-sub" role="status" data-f="status"></p></header>
+        <ol class="steps-live" hidden>${SHEET_STEPS.slice(1).map(([k, l]) => `<li data-s="${k}"><span>${l}</span><b class="num"><i class="shim"></i></b></li>`).join('')}</ol></div>`);
       applySnap('peek');
     },
-    /** Desktop placeholder when nothing is scanned yet. */
+    status(text) {
+      const el = body.querySelector('[data-f=status]');
+      if (el && el.textContent !== text) el.textContent = text || '';
+    },
+    stage(p = {}) {
+      const ol = body.querySelector('.steps-live');
+      if (!ol) return;
+      if (ol.hidden) { ol.hidden = false; applySnap('peek'); }
+      const put = (k, v) => { const b = ol.querySelector(`[data-s=${k}] b`); if (b && b.textContent !== v) { b.textContent = v; b.classList.add('fill'); } };
+      const nm = body.querySelector('[data-f=name]');
+      if (p.name) { const t = titleParts(p).title; if (nm.textContent !== t) { nm.textContent = t; nm.classList.add('fill'); if (current === 'peek') applySnap('peek'); } }
+      if ('original_pct' in p) put('orig', p.original_pct == null ? 'Not checked' : p.original_pct + ' %');
+      if ('condition_grade' in p) put('cond', condShort(p) || 'Not graded');
+      if ('value_mid' in p) put('resale', p.value_mid == null ? 'None found' : rangeText(p.value_low, p.value_high, p.currency));
+    },
+    show(a, deal, opts = {}) {
+      const was = rootEl.dataset.kind, y = body.scrollTop, open = was === 'result' && cur?.a.id === a.id ? [...body.querySelectorAll('details.fold')].map((d) => d.open) : null;
+      cur = { a, deal, opts };
+      kind('result', peekHtml(a, deal) + `<div class="sheet-more">${detailHtml(a, deal, opts)}</div>`);
+      if (open) { [...body.querySelectorAll('details.fold')].forEach((d, i) => { if (open.length > i) d.open = open[i]; }); body.scrollTop = y; }
+      wire();
+      applySnap(open && current === 'full' ? 'full' : 'peek');
+      requestAnimationFrame(() => { if (current === 'peek') applySnap('peek'); });
+      if (!open) body.querySelector('.sh-title')?.focus({ preventScroll: true });
+    },
+    /** Error in place: what happened, what to do next. A rate limit counts down, then offers the retry. */
+    error(err, onRetry) {
+      const code = err?.code || 'network';
+      let secs = Math.max(1, Math.round(+err?.retryAfter || 40));
+      const text = err?.uiText || (UI_ERR_TEXT[code] || (() => err?.message || 'Something went wrong. Try again.'))(secs);
+      const retry = !['no_key', 'not_granted', 'bad_key'].includes(code);
+      const demo = ['network', 'cors', 'no_key', 'not_granted'].includes(code);
+      const got = cur == null ? body.querySelector('[data-f=name].fill')?.textContent : null;
+      cur = null;
+      kind('error', `<div class="sheet-peek" role="alert"><header class="sh-head"><h2 class="sh-title">${esc(got || 'This scan did not finish')}</h2></header>
+        <p class="err-t">${uiIcon(code === 'rate_limited' ? 'clock' : code === 'network' || code === 'cors' ? 'wifi-off' : 'triangle-alert', 'b')}<span data-msg>${esc(text)}</span></p>
+        <div class="acts">${retry ? `<button type="button" class="btn pri" data-e="retry"${code === 'rate_limited' ? ' disabled' : ''}>Try again</button>` : ''}
+        ${demo ? '<button type="button" class="btn" data-e="demo">Use a sample</button>' : ''}${['bad_key', 'no_key'].includes(code) || err?.uiText ? '<a class="btn" href="#settings">Settings</a>' : ''}</div></div>`);
+      const r = body.querySelector('[data-e=retry]');
+      r?.addEventListener('click', () => { clearTimer(); onRetry?.(); });
+      body.querySelector('[data-e=demo]')?.addEventListener('click', () => fire('usedemo'));
+      if (code === 'rate_limited') timer = setInterval(() => {
+        const msg = body.querySelector('[data-msg]');
+        if (!msg) return clearTimer();
+        if (--secs > 0) { msg.textContent = UI_ERR_TEXT.rate_limited(secs); return; }
+        clearTimer();
+        msg.textContent = 'Ready. Try the scan again.';
+        r.disabled = false; r.focus({ preventScroll: true });
+      }, 1000);
+      applySnap('peek');
+    },
+    /** Hands the body to another view (the group list) and returns it. */
+    host(k) { cur = null; kind(k, ''); applySnap('peek'); return body; },
     idle(html) {
       cur = null;
+      kind('idle', html);
       rootEl.classList.add('is-idle');
-      rootEl.dataset.kind = 'idle';
-      body.innerHTML = html;
       current = 'hidden';
+      rootEl.dataset.snap = 'hidden';
       rootEl.style.setProperty('--sheet-y', '100%');
     },
-    snap(s) { applySnap(mq.matches ? 'full' : s); },
-    hide() { applySnap('hidden'); },
+    snap(s) { applySnap(s); },
+    set room(px) { room = px; if (current === 'peek') applySnap('peek'); },
+    hide() { clearTimer(); applySnap('hidden'); },
     get state() { return current; },
-    get current() { return cur; },
+    get kind() { return rootEl.dataset.kind; },
+    get top() { return current === 'hidden' ? innerHeight : innerHeight - (peekPx || measure()); },
+    get scroll() { return body.scrollTop; },
+    set scroll(y) { body.scrollTop = y; },
     onSnap(cb) { snapSubs.add(cb); return () => snapSubs.delete(cb); },
     focusCheck(i, fromList = false) {
       const b = body.querySelector(`[data-check="${i}"]`);
@@ -545,16 +589,11 @@ export function createSheet(rootEl) {
       body.querySelectorAll('[data-check].on').forEach((x) => x.classList.remove('on'));
       b.classList.add('on');
       if (!fromList) {
-        if (current !== 'full') applySnap('full');
-        b.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+        const d = b.closest('details');
+        if (d) d.open = true;
+        applySnap('full');
+        b.scrollIntoView({ block: 'center', behavior: calm() ? 'auto' : 'smooth' });
       }
-    },
-    setSaved(saved) {
-      if (!cur) return;
-      cur.opts.saved = saved;
-      const a = body.querySelector('[data-act=save],[data-act=remove]');
-      if (!a) return;
-      if (saved) { a.outerHTML = `<button type="button" class="btn" data-act="saved" disabled>${uiIcon('check', 'b')}Saved</button>`; }
     },
   };
   return api;

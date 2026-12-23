@@ -1,9 +1,8 @@
-// ui/overlay.js (Builder C). Brass reticle, pinned originality checks, price tag and tray tags over the stage. §8 signature:
-//   createOverlay(stageEl) -> {reticle(state, box?), checks(list, onPick), priceTag(box, text), tray(tray, onPick), focusCheck(i), clear()}
+// ui/overlay.js (Builder C, v2.7 group tags). Brass reticle, pinned originality checks and the numbered pieces of a group:
+//   createOverlay(stageEl) -> {reticle(state, box?), checks(list, onPick), items(list, {sel, view, onPick}), select(id), focusCheck(i), clear()}
 // Boxes are box_2d [ymin,xmin,ymax,xmax] on a 0-1000 grid of the photo. The layer is fitted to the photo's
 // rendered rect (object-fit maths on the still), so % positions inside it land on the photo at any size.
 import { boxToPct, dedupeBoxes } from '../lib/schema.js';
-import { esc } from '../lib/util.js';
 
 const OV_ICON = {
   ok: '<path d="M20 6 9 17l-5-5"/>',
@@ -12,7 +11,6 @@ const OV_ICON = {
   unknown: '<path d="M5 12h14"/>',
 };
 const OV_WORD = { ok: 'looks right', warn: 'check this', fail: 'red flag', unknown: 'not sure' };
-const OV_FLAG_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><path d="M4 22v-7"/></svg>';
 const OV_REDUCED = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
 
 function ovSvg(status) {
@@ -58,12 +56,12 @@ export function createOverlay(stageEl) {
   ret.innerHTML = '<i class="c tl"></i><i class="c tr"></i><i class="c bl"></i><i class="c br"></i><i class="scan"></i>';
   layer.appendChild(ret);
 
-  const boxes = document.createElement('div'); // regions + pins + tray tags
+  const boxes = document.createElement('div'); // regions, pins, group boxes and tags
   boxes.className = 'ov-items';
   layer.appendChild(boxes);
 
   const img = stageEl.querySelector('img');
-  const st = { state: 'idle', box: null, scanning: false, pins: [], regions: [], price: null, priceBox: null, trayOn: false, focus: -1, timers: [] };
+  const st = { state: 'idle', box: null, scanning: false, pins: [], regions: [], group: new Map(), sel: null, view: null, focus: -1, timers: [] };
   let scanTimer = 0;
 
   const stillOn = () => img && !img.hidden && img.getAttribute('src') && img.naturalWidth > 0;
@@ -123,34 +121,65 @@ export function createOverlay(stageEl) {
     });
   }
 
-  function placePrice() {
-    const el = st.price;
-    if (!el) return;
-    const p = boxToPct(st.priceBox);
-    if (!p) { el.hidden = true; return; }
-    el.hidden = false;
+  /** Tags of a group. Each piece keeps its number; the price joins it when there is room. Highest value is placed first.
+   *  A tag tries its box's corners, then the edges, and takes the first spot that is clear of the other tags. */
+  function placeTags() {
+    if (!st.group.size) return;
     const W = layer.clientWidth, H = layer.clientHeight;
-    const right = ((p.left + p.width) / 100) * W;
-    const cy = ((p.top + p.height / 2) / 100) * H;
-    const tw = el.offsetWidth || 84;
-    // keep the tag on the photo: right of the box, else left of it (mirrored), else tucked inside the box's right edge
-    const left = (p.left / 100) * W;
-    let mode = 'right', x = right + 8;
-    if (right + 8 + tw > W) {
-      if (left - 8 - tw >= 0) { mode = 'left'; x = left - 8 - tw; }
-      else { mode = 'inside'; x = Math.min(Math.max(4, right - tw - 8), W - tw - 4); }
+    if (!W || !H) return;
+    const lr = layer.getBoundingClientRect(), v = st.view || { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
+    const vis = { l: Math.max(2, v.left - lr.left + 4), t: Math.max(2, v.top - lr.top + 4), r: Math.min(W - 2, v.right - lr.left - 4), b: Math.min(H - 2, v.bottom - lr.top - 4) };
+    const all = [...st.group.values()];
+    all.forEach((g) => {
+      const [y0, x0, y1, x1] = g.box;
+      g.r = { l: x0 / 1000 * W, t: y0 / 1000 * H, r: x1 / 1000 * W, b: y1 / 1000 * H };
+      const w = g.r.r - g.r.l, h = g.r.b - g.r.t;
+      g.el.style.setProperty('--hx', Math.min(0, (w - 44) / 2) + 'px'); // 44 px touch area on small pieces
+      g.el.style.setProperty('--hy', Math.min(0, (h - 44) / 2) + 'px');
+    });
+    const over = (a, b) => Math.max(0, Math.min(a.r, b.r) - Math.max(a.l, b.l)) * Math.max(0, Math.min(a.b, b.b) - Math.max(a.t, b.t));
+    const placed = [];
+    const best = (g, w, h) => {
+      const { l, t, r, b } = g.r, cx = (l + r) / 2;
+      const spots = [[l - 4, t - h / 2], [r - w + 4, t - h / 2], [l - 4, b - h / 2], [r - w + 4, b - h / 2], [cx - w / 2, t - h - 2], [cx - w / 2, b + 2], [cx - w / 2, (t + b) / 2 - h / 2]];
+      let win = null;
+      spots.forEach(([x, y], k) => {
+        x = Math.min(Math.max(x, vis.l), vis.r - w); y = Math.min(Math.max(y, vis.t), vis.b - h);
+        const q = { l: x, t: y, r: x + w, b: y + h };
+        const tags = placed.reduce((s2, o) => s2 + over(q, { l: o.l - 2, t: o.t - 2, r: o.r + 2, b: o.b + 2 }), 0);
+        const boxesHit = all.reduce((s2, o) => s2 + (o === g ? 0 : over(q, o.r)), 0);
+        const cost = tags * 20 + boxesHit + k * 3;
+        if (!win || cost < win.cost) win = { q, cost, tags, away: boxesHit / (w * h) };
+      });
+      return win;
+    };
+    const rank = (g) => (g.id === st.sel ? 1e12 : 0) + (g.mid ?? -1);
+    // Passes: when a number finds no free spot, the price it runs into is folded to its number, and all are placed again.
+    const order = all.slice().sort((a, b) => rank(b) - rank(a)), folded = new Set(), H26 = 26;
+    for (let pass = 0; pass < 8; pass++) {
+      placed.length = 0;
+      let clash = false;
+      for (const g of order) {
+        let s2 = g.text && !folded.has(g) ? best(g, g.wP, H26) : null;
+        const full = !!s2 && s2.tags === 0 && (s2.away < 0.45 || g.id === st.sel);
+        if (!full) s2 = best(g, g.wN, H26);
+        g.full = full; g.at = s2.q; s2.q.g = g;
+        if (s2.tags > 0) for (const o of placed) if (o.g.full && over(s2.q, o) > 0) { folded.add(o.g); clash = true; }
+        placed.push(s2.q);
+      }
+      if (!clash) break;
     }
-    el.classList.toggle('flip', mode === 'left');
-    el.classList.toggle('inside', mode === 'inside');
-    el.style.left = Math.max(0, x) + 'px';
-    el.style.top = Math.min(Math.max(cy, 18), H - 18) + 'px';
+    for (const g of all) {
+      g.tag.classList.toggle('short', !g.full);
+      g.tag.style.transform = `translate(${Math.round(g.at.l)}px,${Math.round(g.at.t)}px)`;
+    }
   }
 
   function layout() {
     fitLayer();
     placeReticle();
     nudgePins();
-    placePrice();
+    placeTags();
   }
 
   let raf = 0;
@@ -224,9 +253,7 @@ export function createOverlay(stageEl) {
     /** idle: breathing brackets. scanning: sweep line. locked: snap to box (220 ms) and stay as the frame for the pins. */
     reticle(state, box) {
       fitLayer();
-      st.trayOn = false;
       ret.hidden = false;
-      layer.classList.remove('tray-on');
       if (state === 'scanning') {
         st.state = 'scanning'; st.box = null;
         setScanning(true);
@@ -248,78 +275,55 @@ export function createOverlay(stageEl) {
       drawChecks(list, onPick);
     },
 
-    /** Brass tag "≈ $220" hung on the right edge of item_box. Falsy text or box hides it. */
-    priceTag(box, text) {
-      st.price?.remove();
-      st.price = null;
-      st.priceBox = null;
-      setScanning(false); // resale is the last staged step
-      if (!text || !boxToPct(box)) return;
-      const el = document.createElement('div');
-      el.className = 'ov-price';
-      el.innerHTML = `<span>${esc(text)}</span>`;
-      el.setAttribute('role', 'note');
-      el.setAttribute('aria-label', `Resale about ${String(text).replace(/^≈\s*/, '')}`);
-      layer.appendChild(el);
-      st.price = el;
-      st.priceBox = box;
+    /** Stops the sweep line (the answer is in, or the engine skipped a stage). */
+    settle() { setScanning(false); },
+
+    /** Numbered pieces, updated in place by id. list = [{id, label, box_2d, status, text, tone, mid, aria}]. onPick(id). */
+    items(list, { sel = null, view = null, onPick } = {}) {
       fitLayer();
-      placePrice();
+      st.view = view;
+      ret.hidden = list.length > 0;
+      layer.classList.toggle('group-on', list.length > 0);
+      if (list.length) setScanning(false);
+      const ids = new Set(list.map((x) => x.id));
+      for (const [id, g] of st.group) if (!ids.has(id)) { g.el.remove(); g.tag.remove(); st.group.delete(id); }
+      list.forEach((it, i) => {
+        let g = st.group.get(it.id);
+        if (!g) {
+          const el = document.createElement('button');
+          el.type = 'button';
+          const tag = document.createElement('span');
+          tag.setAttribute('aria-hidden', 'true');
+          tag.innerHTML = '<b></b><span></span>';
+          for (const x of [el, tag]) x.addEventListener('click', (e) => { e.stopPropagation(); onPick?.(it.id); });
+          el.style.animationDelay = tag.style.animationDelay = (OV_REDUCED.matches ? 0 : i * 35) + 'ms';
+          boxes.append(el, tag);
+          st.group.set(it.id, g = { id: it.id, el, tag });
+        }
+        const [y0, x0, y1, x1] = it.box_2d;
+        g.box = it.box_2d; g.mid = it.mid; g.text = it.text || '';
+        g.el.className = `ov-g st-${it.status}${it.tone ? ' ' + it.tone : ''}`;
+        g.el.style.cssText += `;left:${x0 / 10}%;top:${y0 / 10}%;width:${(x1 - x0) / 10}%;height:${(y1 - y0) / 10}%;z-index:${1000 - Math.round((y1 - y0) * (x1 - x0) / 1000)}`;
+        g.el.setAttribute('aria-label', it.aria);
+        g.tag.className = `ov-gt num st-${it.status}${it.tone ? ' ' + it.tone : ''}`;
+        const [n, p] = g.tag.children;
+        n.textContent = it.label;
+        if (p.textContent !== g.text) p.textContent = g.text;
+        g.wP = g.tag.offsetWidth; // full width with the price
+        g.wN = Math.max(26, n.offsetWidth + 14);
+      });
+      this.select(sel);
     },
 
-    /** Numbered tray chips; best item gets the brass chip, box and the "Check this one" flag. onPick(item). */
-    tray(tray, onPick) {
-      fitLayer();
-      clearSel('.ov-t');
-      setScanning(false);
-      const items = (tray && tray.items) || [];
-      st.trayOn = items.length > 0;
-      ret.hidden = st.trayOn; // tags replace the reticle on a tray
-      layer.classList.toggle('tray-on', st.trayOn);
-      let n = 0;
-      const order = [...items].sort((a, b) => (a.best ? 1 : 0) - (b.best ? 1 : 0)); // best drawn last, on top
-      order.forEach((it) => {
-        if (!boxToPct(it.box_2d)) return;
-        const low = it.score != null && it.score < 0.25;
-        const el = document.createElement('div');
-        el.className = 'ov-t' + (it.best ? ' best' : '') + (low ? ' low' : '');
-        ovPlace(el, it.box_2d);
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'ov-tag';
-        b.textContent = it.label;
-        const est = it.est_low != null && it.est_high != null ? `, about ${it.est_low} to ${it.est_high}` : '';
-        b.setAttribute('aria-label', `Piece ${it.label}: ${it.guess || 'unknown'}${est}${it.best ? '. Check this one' : ''}`);
-        b.addEventListener('click', (e) => { e.stopPropagation(); onPick?.(it); });
-        el.appendChild(b);
-        if (it.best) {
-          const f = document.createElement('button');
-          f.type = 'button';
-          f.className = 'ov-flag';
-          f.innerHTML = `${OV_FLAG_SVG}<span>Check this one</span>`;
-          f.tabIndex = -1; // the numbered tag is the keyboard target
-          f.setAttribute('aria-hidden', 'true');
-          f.addEventListener('click', (e) => { e.stopPropagation(); onPick?.(it); });
-          el.appendChild(f);
-          // flag above the box unless it would leave the photo, then below
-          if (boxToPct(it.box_2d).top < 9) el.classList.add('flag-below');
-        }
-        el.style.animationDelay = (OV_REDUCED.matches ? 0 : n * 60) + 'ms';
-        boxes.appendChild(el);
-        n++;
-      });
-      // the "Check this one" flag must never cover another piece's number tag (audit P1-6)
-      requestAnimationFrame(() => {
-        const best = boxes.querySelector('.ov-t.best');
-        const flag = best?.querySelector('.ov-flag');
-        if (!flag) return;
-        const hit = (r, s) => r.left < s.right && r.right > s.left && r.top < s.bottom && r.bottom > s.top;
-        const others = [...boxes.querySelectorAll('.ov-t:not(.best) .ov-tag')].map((t) => t.getBoundingClientRect());
-        if (others.some((o) => hit(flag.getBoundingClientRect(), o))) {
-          best.classList.toggle('flag-below');
-          if (others.some((o) => hit(flag.getBoundingClientRect(), o))) best.classList.add('flag-inside');
-        }
-      });
+    /** Rings one piece and steps the others back. */
+    select(id) {
+      st.sel = st.group.has(id) ? id : null;
+      layer.classList.toggle('has-sel', st.sel != null);
+      for (const [k, g] of st.group) {
+        g.el.classList.toggle('sel', k === st.sel); g.tag.classList.toggle('sel', k === st.sel);
+        g.el.setAttribute('aria-pressed', String(k === st.sel));
+      }
+      placeTags();
     },
 
     /** Highlights pin i (from a sheet row tap) and dims the others. */
@@ -336,13 +340,12 @@ export function createOverlay(stageEl) {
       if (p) { p.classList.remove('ping'); void p.offsetWidth; p.classList.add('ping'); }
     },
 
-    /** Removes pins, tags and the price tag; the reticle goes back to idle (breathing on the live camera). */
+    /** Removes pins, boxes and tags; the reticle goes back to idle (breathing on the live camera). */
     clear() {
       clearTimers();
-      clearSel('.ov-chk,.ov-t');
-      st.pins = []; st.regions = []; st.focus = -1; st.trayOn = false;
-      st.price?.remove(); st.price = null; st.priceBox = null;
-      layer.classList.remove('has-pins', 'focusing', 'tray-on');
+      clearSel('.ov-chk,.ov-g,.ov-gt');
+      st.pins = []; st.regions = []; st.focus = -1; st.group.clear(); st.sel = null;
+      layer.classList.remove('has-pins', 'focusing', 'group-on', 'has-sel');
       ret.hidden = false;
       st.state = 'idle'; st.box = null;
       setScanning(false);

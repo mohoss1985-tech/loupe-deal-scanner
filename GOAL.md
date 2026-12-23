@@ -61,3 +61,18 @@ Source: Claude artifact https://claude.ai/artifact/PpFNnFhDxGusSK2VRq4ZXR (singl
 - [x] Every v2.5 rule still holds (year confirmation, face value, own currency, no "0 $"): the v2.5 tests pass unchanged
 - [x] 3 watches and 3 coins run through the new code, before and after: see the delivery card
 - [x] Worker deployed, merged and released. Evidence: live smoke, all 30 passed (delivery card)
+
+## v2.7.0: several pieces in one photo
+
+**Goal:** one tap on a table finds every watch, coin and note, and prices each one with the same sourced rules as a single scan. No mode to choose.
+
+**Done means (engine)**
+- [x] One piece: the same number of AI calls as v2.6. Evidence: `tools/check.mjs`, "one piece: single, and appraise reuses the reading"
+- [x] Up to 20 pieces within 10 AI calls. Evidence: "20 pieces: 8 AI calls"
+- [x] No value without a source, no ranking by a model. Evidence: "model estimate is no value", "own-key engines"
+- [x] A failure or a limit stays with its piece. Evidence: 6 tests in `tools/check.mjs`
+- [x] Found, missed and wrong boxes measured on 7 photos. Evidence: table in `README.md`, `tools/multi-eval.mjs`
+- [x] Live smoke test with a local Worker: all 30 passed
+- [ ] US silver coins priced in a live run after the last search changes
+- [ ] Time of a single scan compared with v2.6 on a phone
+- [ ] New screens, Worker deploy, release

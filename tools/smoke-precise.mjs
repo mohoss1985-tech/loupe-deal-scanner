@@ -11,7 +11,7 @@
 //         iPhone screenshot) -> exact match 20 Euro Cents France, 2008 issue, €0.20 (no picker);
 //         /identify on the Ruhla demo photo -> watch, Ruhla; /comps -> 501 not_configured until eBay keys exist.
 //   --only-fr   runs only the French 20c AI case (saves free Gemini quota); --no-ai skips every AI case.
-import { readFileSync, mkdtempSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
@@ -26,9 +26,11 @@ const { valueFromGrades, resolveYear, confusableYears } = await import(pathToFil
 let call;
 if (LOCAL) {
   const worker = (await import(pathToFileURL(join(ROOT, 'worker/src/index.js')).href)).default;
-  const store = new Map();
+  const kvFile = process.env.LOUPE_KV; // optional: keep answers in this file, so a second run spends no calls
+  const store = new Map(kvFile && existsSync(kvFile) ? JSON.parse(readFileSync(kvFile)) : []);
+  if (kvFile) process.on('exit', () => writeFileSync(kvFile, JSON.stringify([...store])));
   const env = {
-    NUMISTA_API_KEY: process.env.NUMISTA_API_KEY, GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+    NUMISTA_API_KEY: process.env.NUMISTA_API_KEY, GEMINI_API_KEY: process.env.GEMINI_API_KEY, GEMINI_MODEL: process.env.GEMINI_MODEL,
     EBAY_CLIENT_ID: process.env.EBAY_CLIENT_ID, EBAY_CLIENT_SECRET: process.env.EBAY_CLIENT_SECRET, TAVILY_API_KEY: process.env.TAVILY_API_KEY,
     CACHE: { async get(k) { return store.has(k) ? JSON.parse(store.get(k)) : null; }, async put(k, v) { store.set(k, v); } },
   };

@@ -100,15 +100,27 @@ export function extractJson(text) {
  * digits (a coin's date) reach the reader big enough. Always crop from the FULL-resolution photo. */
 export async function cropBox(blob, box_2d, opts = {}) {
   if (!Array.isArray(box_2d) || box_2d.length !== 4) return blob;
+  return (await utilCrop(await utilLoadImage(blob), box_2d, opts)).blob;
+}
+
+/** v2.7: many boxes from one photo, decoded once. -> [{blob, px, mean}] in order; px = longest side of the box in real photo pixels, mean = geometric mean of its sides.
+ * One after the other: a phone has no memory for twenty large canvases at once. */
+export async function cropMany(blob, boxes, opts = {}) {
+  const im = await utilLoadImage(blob), out = [];
+  for (const b of boxes) out.push(await utilCrop(im, b, opts));
+  return out;
+}
+
+async function utilCrop(im, box_2d, opts) {
   const pad = opts.pad ?? 0.06;
-  const im = await utilLoadImage(blob);
   const W = im.naturalWidth || im.width, H = im.naturalHeight || im.height;
   let [y0, x0, y1, x1] = box_2d.map((v) => clamp(+v || 0, 0, 1000) / 1000);
   if (y1 < y0) [y0, y1] = [y1, y0];
   if (x1 < x0) [x0, x1] = [x1, x0];
-  const px = (x1 - x0) * pad, py = (y1 - y0) * pad;
-  x0 = clamp(x0 - px, 0, 1); x1 = clamp(x1 + px, 0, 1);
-  y0 = clamp(y0 - py, 0, 1); y1 = clamp(y1 + py, 0, 1);
+  const px = Math.round(Math.max((x1 - x0) * W, (y1 - y0) * H)), mean = Math.sqrt((x1 - x0) * W * (y1 - y0) * H);
+  const dx = (x1 - x0) * pad, dy = (y1 - y0) * pad;
+  x0 = clamp(x0 - dx, 0, 1); x1 = clamp(x1 + dx, 0, 1);
+  y0 = clamp(y0 - dy, 0, 1); y1 = clamp(y1 + dy, 0, 1);
   const sw = Math.max(1, Math.round((x1 - x0) * W)), sh = Math.max(1, Math.round((y1 - y0) * H));
   let k = 1;
   const long = Math.max(sw, sh);
@@ -119,7 +131,7 @@ export async function cropBox(blob, box_2d, opts = {}) {
   const ctx = c.getContext('2d');
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(im, Math.round(x0 * W), Math.round(y0 * H), sw, sh, 0, 0, c.width, c.height);
-  return utilCanvasBlob(c, 0.92);
+  return { blob: await utilCanvasBlob(c, 0.92), px, mean };
 }
 
 /** Every engine error is a LoupeError.

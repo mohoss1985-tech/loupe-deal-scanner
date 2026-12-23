@@ -16,6 +16,7 @@
 .stage:not(.still) video[hidden] ~ .frame .ov-ret{display:none}
 
 /* ---------- 1. reticle ---------- */
+.stage.nobox .ov-ret{display:none} /* a result whose place in the photo is unknown claims no box */
 .ov-ret{position:absolute;z-index:20;left:12%;top:12%;width:76%;height:76%;color:var(--brass);
   filter:drop-shadow(0 0 1px rgb(0 0 0/.7)) drop-shadow(0 1px 3px rgb(0 0 0/.35));
   transition:left .22s var(--ease),top .22s var(--ease),width .22s var(--ease),height .22s var(--ease),opacity .2s var(--ease)}
@@ -30,7 +31,6 @@
   box-shadow:0 0 6px 1px rgb(201 162 74/.55)}
 .ov-ret.scanning .scan{animation:ovSweep 1.6s cubic-bezier(.45,0,.55,1) infinite}
 @keyframes ovSweep{0%{top:2%;opacity:0}12%{opacity:1}88%{opacity:1}100%{top:98%;opacity:0}}
-.ov.tray-on .ov-ret{opacity:0}
 /* once pins are on, the brackets frame them quietly */
 .ov.has-pins .ov-ret.locked{color:rgb(201 162 74/.85)}
 
@@ -59,48 +59,45 @@
 @keyframes ovPing{0%{box-shadow:0 0 0 0 rgb(201 162 74/.7)}100%{box-shadow:0 0 0 12px rgb(201 162 74/0)}}
 @keyframes ovFade{from{opacity:0}}
 
-/* ---------- 4. tray tags ---------- */
-.ov-t{position:absolute;border:1px solid var(--glass-edge);box-shadow:0 0 0 1px rgb(26 13 16/.35);border-radius:var(--r-tag);animation:ovFade .2s var(--ease) both}
-.ov-t.low{border-style:dashed;border-color:rgb(201 162 74/.5)}
-.ov-t.best{border:2px solid var(--brass);box-shadow:0 0 0 1px rgb(26 13 16/.5),0 0 24px rgb(201 162 74/.25)}
-.ov-tag{position:absolute;left:-6px;top:-6px;min-width:28px;height:28px;padding:0 8px;border-radius:var(--r-tag);
-  border:1px solid var(--glass-edge);background:var(--glass-solid,rgb(26 13 16/.92));color:var(--on-glass,#F3ECE6);
-  font:700 14px/26px var(--f-ui);font-variant-numeric:tabular-nums;pointer-events:auto;cursor:pointer;
-  box-shadow:0 1px 4px rgb(0 0 0/.45);-webkit-tap-highlight-color:transparent;transition:transform .1s var(--ease)}
-.ov-tag::after{content:"";position:absolute;inset:-8px} /* 44px hit area */
-.ov-tag:active{transform:scale(.97)}
-.ov-tag:focus-visible{outline:3px solid var(--brass);outline-offset:2px}
-.ov-t.best .ov-tag{background:var(--brass);border-color:var(--brass);color:var(--on-brass,#2A1A05)}
-.ov-flag{position:absolute;left:50%;bottom:calc(100% + 8px);transform:translateX(-50%);display:inline-flex;align-items:center;gap:6px;
-  min-height:32px;padding:0 12px;border:0;border-radius:var(--r-chip);white-space:nowrap;
-  background:var(--brass);color:var(--on-brass,#2A1A05);font:600 13px/1 var(--f-ui);pointer-events:auto;cursor:pointer;
-  box-shadow:var(--shadow-glass);-webkit-tap-highlight-color:transparent}
-.ov-flag::before{content:"";position:absolute;left:50%;top:100%;width:2px;height:8px;margin-left:-1px;background:var(--brass)}
-.ov-flag svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-.ov-t.flag-below .ov-flag{bottom:auto;top:calc(100% + 8px)}
-.ov-t.flag-below .ov-flag::before{top:auto;bottom:100%}
-@media (hover:hover){.ov-tag:hover{transform:scale(1.06)}.ov-pin:hover{background:rgb(60 30 36/.95)}}
+/* the photo is the evidence: only a check that needs a look keeps its frame on */
+.ov-reg.s-ok:not(.on),.ov-reg.s-unknown:not(.on){opacity:0}
 
-/* ---------- 5. price tag on the object ---------- */
-.ov-price{position:absolute;z-index:3;transform:translateY(-50%);display:inline-flex;align-items:center;height:30px;padding:0 12px 0 22px;
-  background:var(--brass);color:var(--on-brass,#2A1A05);font:700 14px/1 var(--f-ui);font-variant-numeric:tabular-nums;white-space:nowrap;
-  clip-path:polygon(10px 0,100% 0,100% 100%,10px 100%,0 50%);border-radius:0 6px 6px 0;
-  -webkit-mask:radial-gradient(circle 2px at 11px 50%,#0000 98%,#000);mask:radial-gradient(circle 2px at 11px 50%,#0000 98%,#000);
-  filter:drop-shadow(0 2px 4px rgb(0 0 0/.5));animation:ovTagIn .25s var(--ease) both}
-.ov-price.inside{animation-name:ovFade}
-.ov-price.flip{padding:0 22px 0 12px;clip-path:polygon(0 0,calc(100% - 10px) 0,100% 50%,calc(100% - 10px) 100%,0 100%);border-radius:6px 0 0 6px;
-  -webkit-mask:radial-gradient(circle 2px at calc(100% - 11px) 50%,#0000 98%,#000);mask:radial-gradient(circle 2px at calc(100% - 11px) 50%,#0000 98%,#000);animation-name:ovFade}
-@keyframes ovTagIn{from{opacity:0;transform:translate(-6px,-50%)}to{opacity:1;transform:translateY(-50%)}}
+/* ---------- 4. pieces of a group: a box is the button, the tag hangs on it like a price tag ----------
+   Colour is never the only sign: priced = figure on the tag, unsure = dashed and "?", not checked = dashed, error = "!". */
+.ov-g{position:absolute;padding:0;border:1.5px solid rgb(243 236 230/.75);border-radius:10px;background:transparent;pointer-events:auto;cursor:pointer;
+  box-shadow:0 0 0 1px rgb(26 13 16/.55),inset 0 0 0 1px rgb(26 13 16/.35);animation:ovFade .2s var(--ease) both;-webkit-tap-highlight-color:transparent;
+  transition:opacity .2s var(--ease),border-color .2s var(--ease)}
+.ov-g::after{content:"";position:absolute;inset:var(--hy,0px) var(--hx,0px)}
+.ov-g.st-found,.ov-g.st-reading,.ov-g.st-pricing{border-color:rgb(243 236 230/.5)}
+.ov-g.priced{border-color:var(--brass)}
+.ov-g.st-unsure{border-style:dashed;border-color:var(--warn)}
+.ov-g.st-waiting{border-style:dashed}
+.ov-g.st-error{border-color:var(--fail)}
+.ov-g.v-BUY{border-color:var(--ok)}.ov-g.v-NEGOTIATE{border-color:var(--warn)}.ov-g.v-PASS{border-color:var(--fail)}
+.ov-g.sel{border-width:3px;border-style:solid;border-color:#fff}
+.ov-g:focus-visible{outline:3px solid var(--brass);outline-offset:3px}
+.ov-gt{position:absolute;left:0;top:0;z-index:1100;display:inline-flex;align-items:center;height:26px;border-radius:7px;white-space:nowrap;overflow:hidden;pointer-events:auto;cursor:pointer;
+  font:700 14px/26px var(--f-ui);background:#2a1418;color:var(--on-glass,#F3ECE6);box-shadow:0 0 0 1px rgb(243 236 230/.28),0 2px 6px rgb(0 0 0/.45);animation:ovFade .2s var(--ease) both}
+.ov-gt b{min-width:26px;padding:0 7px;text-align:center;font-weight:700}
+.ov-gt span:empty{display:none}
+.ov-gt span{padding-right:9px}
+.ov-gt.short span{display:none}
+.ov-gt.priced{background:var(--brass);color:var(--on-brass,#2A1A05);box-shadow:0 2px 6px rgb(0 0 0/.45)}
+.ov-gt.st-unsure b,.ov-gt.st-unsure span{color:var(--warn)}
+.ov-gt.st-error{background:#A8281E;color:#fff}
+.ov-gt.v-BUY{background:var(--buy);color:#fff}.ov-gt.v-NEGOTIATE{background:var(--neg);color:var(--on-neg)}.ov-gt.v-PASS{background:var(--pass);color:#fff}.ov-gt.v-CANT_TELL{background:var(--cant);color:#fff}
+.ov-gt.sel{z-index:1101;box-shadow:0 0 0 2px #fff,0 2px 8px rgb(0 0 0/.5)}
+.ov-gt.st-reading b,.ov-gt.st-pricing b{animation:pulse .9s var(--ease) infinite alternate}
+.ov.has-sel .ov-g:not(.sel){opacity:.55}
+@media (hover:hover){.ov-pin:hover{background:rgb(60 30 36/.95)}.ov-g:hover{border-color:#fff}}
 
 /* ---------- reduced motion: no breathing, no sweep, no slides; 120 ms fades only ---------- */
 @media (prefers-reduced-motion:reduce){
   .ov-ret{transition:opacity .12s linear!important}
   .ov-ret.idle,.ov-ret.scanning .scan{animation:none!important}
   .ov-ret.scanning .scan{opacity:0}
-  .ov-pin,.ov-price,.ov-reg,.ov-t{animation:ovFade .12s linear both!important}
+  .ov-pin,.ov-reg,.ov-g,.ov-gt{animation:ovFade .12s linear both!important}
   .ov-pin.ping{animation:none!important}
-  .ov-tag:active,.ov-pin:active{transform:translateX(var(--nx,0px))}
+  .ov-gt b{animation:none!important}
+  .ov-pin:active{transform:translateX(var(--nx,0px))}
 }
-
-/* flag collides with another tag above and below: drop it; the brass tag, the pill ("best: #2") and the sheet row still mark the best piece */
-.ov-t.flag-inside .ov-flag{display:none}

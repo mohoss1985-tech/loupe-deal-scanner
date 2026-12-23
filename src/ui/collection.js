@@ -1,7 +1,7 @@
 // ui/collection.js (Builder A). Saved pieces with total, verdicts, remove + Undo (§4.5). Keeps every v1 collection feature.
 import { esc, fmt } from '../lib/util.js';
 import { loadSettings } from '../lib/settings.js';
-import { uiIcon, uiMoney, VERDICT_META, rangeText } from './hud.js';
+import { uiIcon, uiMoney, VERDICT_META, rangeText, titleParts } from './hud.js';
 
 function colThumb(r) {
   if (r.thumb) return `<img src="${esc(r.thumb)}" alt="" loading="lazy" width="56" height="56">`;
@@ -26,24 +26,25 @@ export function renderCollection(rootEl, store, { onOpen = () => {} } = {}) {
     const main = curs.includes(s.currency) ? s.currency : (curs[0] || s.currency);
     const others = curs.filter((c) => c !== main);
     const toBuy = rows.filter((r) => r.deal?.verdict === 'BUY').length;
+    const priced = rows.filter((r) => r.value_mid != null || r.value_low != null).length;
     const asked = rows.reduce((t, r) => t + ((r.currency || 'USD') === main && r.ask != null ? +r.ask : 0), 0);
 
     rootEl.innerHTML = `<div class="page-in">
       <div class="pagebar"><a class="btn ghost backbtn" href="#camera">${uiIcon('chevron-left')}Camera</a></div>
-      <h1 style="font:400 32px/1.1 var(--f-display)">Collection</h1>
+      <h1 class="page-h1">Collection</h1>
       ${rows.length ? `<div class="totalcard">
-          <div><small>Total resale value, mid estimates</small><b>${esc(uiMoney(totals[main] || 0, main))}</b>
+          <div><small>${priced < rows.length ? `Resale value of the ${priced} priced ${priced === 1 ? 'piece' : 'pieces'}` : 'Resale value, middle estimates'}</small><b>${esc(uiMoney(totals[main] || 0, main))}</b>
           ${others.length ? `<span class="alt">+ ${others.map((c) => esc(uiMoney(totals[c], c))).join(' + ')}</span>` : ''}</div>
-          <div style="text-align:right"><small>${rows.length} ${rows.length === 1 ? 'piece' : 'pieces'}${toBuy ? ` · ${toBuy} to buy` : ''}</small>
+          <div style="text-align:right"><small>${rows.length} ${rows.length === 1 ? 'piece' : 'pieces'}${priced < rows.length ? `, ${rows.length - priced} without a price` : ''}${toBuy ? `, ${toBuy} to buy` : ''}</small>
           ${asked ? `<span class="alt">Asked ${esc(uiMoney(asked, main))} in total</span>` : ''}</div>
         </div>
         <ul class="colist">${rows.map((r) => {
-          const v = r.deal?.verdict && VERDICT_META[r.deal.verdict];
+          const v = r.deal?.verdict && VERDICT_META[r.deal.verdict], t = titleParts(r);
           return `<li class="corow" data-id="${esc(r.id)}">
             <button type="button" class="open" data-open="${esc(r.id)}" aria-label="Open ${esc(r.name || 'piece')}">${colThumb(r)}<span class="ci">
-              <b>${esc(r.name || 'Unidentified piece')}</b>
-              <small>${v ? `<span class="mini ${r.deal.verdict}">${uiIcon(v.icon)}${esc(v.word)}</span>` : esc([r.category, r.year_or_period].filter(Boolean).join(' · '))}${r.ask != null ? ` · Asked ${esc(uiMoney(r.ask, r.currency))}` : ''}</small>
-              <small>${esc(rangeText(r.value_low, r.value_high, r.currency))}</small></span></button>
+              <b>${esc(t.title)}</b>
+              <small${r.value_low == null && r.value_mid == null ? ' class="none"' : ''}>${esc(r.value_low == null && r.value_mid == null ? 'No price found' : r.price_basis === 'face_value' ? rangeText(r.value_low, r.value_high, r.currency).replace(/^≈ /, '') : rangeText(r.value_low, r.value_high, r.currency))}</small>
+              <small>${v ? `<span class="mini ${r.deal.verdict}">${uiIcon(v.icon)}${esc(v.word)}</span>` : esc(t.sub)}${r.ask != null ? `${v || t.sub ? ', ' : ''}asked ${esc(uiMoney(r.ask, r.currency))}` : ''}</small></span></button>
             <button type="button" class="btn ghost rm" data-rm="${esc(r.id)}" aria-label="Remove ${esc(r.name || 'piece')}">${uiIcon('trash')}</button>
           </li>`;
         }).join('')}</ul>`

@@ -1,11 +1,12 @@
 // engine/openrouter.js (Builder B). OpenRouter chat completions (OpenAI format) with the user's own key.
 // Default: a free vision model, no web search -> prices are a model estimate.
 // Opt-in "Live prices" (settings.live): the price call uses ':online' (paid web search, needs credits).
-import { LoupeError, toB64, extractJson, errorFromHttp, fetchJson } from '../lib/util.js';
-import { IDENTIFY_SCHEMA, PRICE_SCHEMA, TRAY_SCHEMA, normalizeTray } from '../lib/schema.js';
-import { identifyPrompt, pricePrompt, trayPrompt } from '../lib/prompts.js';
+import { LoupeError, toB64, shrink, extractJson, errorFromHttp, fetchJson } from '../lib/util.js';
+import { IDENTIFY_SCHEMA, AUTO_DETECT_SCHEMA, PRICE_SCHEMA, TRAY_SCHEMA, normalizeTray } from '../lib/schema.js';
+import { identifyPrompt, autoPrompt, pricePrompt, trayPrompt } from '../lib/prompts.js';
 import { loadKeys } from '../lib/settings.js';
 import { runTwoCall } from '../lib/run.js';
+import { plainMulti } from '../lib/multi.js';
 
 const OR_BASE = 'https://openrouter.ai/api/v1';
 /** Free + image input, checked 2026-12-21 via GET /api/v1/models (pricing 0, input_modalities has image). */
@@ -118,7 +119,13 @@ export function openrouterStatus() {
 export function createOpenrouterEngine(settings = {}) {
   const model = settings?.model?.openrouter || OPENROUTER_MODELS[0];
   const live = !!settings?.live;
+  const ask = async (image, prompt, schema, schemaName, opts) =>
+    orParse((await orCallChain(orKey(), model, [{ type: 'text', text: prompt }, ...(await orImageParts([image]))], { schema, schemaName, signal: opts.signal })).text);
   return {
+    ...plainMulti('openrouter', {
+      detect: async (image, opts) => ask(await shrink(image, 1536), autoPrompt(opts), AUTO_DETECT_SCHEMA, 'pieces', opts),
+      read: async (crop, opts) => ask(await shrink(crop, 1024), identifyPrompt({ ...opts, kind: 'auto' }), IDENTIFY_SCHEMA, 'identify', opts),
+    }),
     id: 'openrouter',
     label: 'OpenRouter',
     caps: { grounding: live, boxes: true },
@@ -130,6 +137,7 @@ export function createOpenrouterEngine(settings = {}) {
       return runTwoCall({
         engine: 'openrouter', opts, onStage,
         identify: async () => {
+          if (opts.seed?.engine === 'openrouter' && opts.seed.raw && imgs.length === 1) return opts.seed.raw; // v2.7: already read by scanAuto
           const r = await orCallChain(key, model, [{ type: 'text', text: identifyPrompt({ ...opts, imageCount: imgs.length }) }, ...imgs], { schema: IDENTIFY_SCHEMA, schemaName: 'identify', signal: opts.signal });
           return orParse(r.text);
         },

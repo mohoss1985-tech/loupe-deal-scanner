@@ -2,6 +2,16 @@
 
 Status: final for build, 2026-12-21. It overrides both research reports wherever they differ (see §1). Classified as a **redesign**. Surface mode: **Operate**, with one moment of **Experience** (the scan reveal).
 
+> **v2.7 replaces parts of this spec.** Where they differ, this block wins. Why: `research/06-design-v27.md`.
+> - **No HUD card and no mode switch.** §3.2, §4.2 and §4.4 are history. One shutter, one sheet (`ui/sheet.js`) from scanning to verdict.
+> - **Sheet:** peek is measured (it ends after the price and its source), full is 92 %. There is no half stop. Details are folds with the answer in the headline.
+> - **Action bar** (`#actbar`): fixed at the bottom of scanning, result, group and error. The dock is only on the camera.
+> - **Group** (`ui/group.js`, route `#tray`): numbered boxes on the photo and a linked list. The group keeps running while one piece is open.
+> - **Photo framing:** `mnFit()` in `main.js` sizes `#frame` in px on the piece, or on all the pieces.
+> - **Brass** = act here or look here. Edges are neutral (`--glass-edge`). The main action uses `--pri`: brass on dark, wine on light.
+> - **Theme:** camera always dark. Sheet and bar are dark in Auto and Dark, light when Light is chosen.
+> - **Type:** body 16, supporting 15, smallest label 14.
+
 ## 0. Identity in one line
 **A jeweller's loupe at a flea-market stall: smoked-wine glass and brass hairlines over the live camera. A brass reticle locks onto the piece and becomes the frame for the pinned checks. The verdict lands as one stamped word.**
 
@@ -457,6 +467,51 @@ WATCH_CALIBERS [{maker, caliber, type, jewels, vph, reserve_h, diameter_mm, year
 WATCH_REFS     [{maker, ref, name, caliber, years, text, src}]
 watchReference({brand, model, name, ref, caliber, era}) -> null | {brand, caliber, reference, conflicts[], flags[], dating[], facts[], checked}  // each line {text, src: {name, url, licence}}
 ```
+### Data contract added in v2.7: several pieces in one photo
+```js
+// One shutter tap, no mode to choose. Every engine has all three.
+engine.scanAuto(image, opts) -> Promise<{mode:'single'|'multi', items:Item[], more:number}>
+//   opts: {kind, currency, notes, signal, onItems(items)}
+//   image: one Blob, the full-resolution capture (2560 px). A scan of 2+ photos of the same piece keeps using appraise().
+//   onItems: called ONLY for 2+ pieces, always with the full current array (new objects, safe to keep). First call = boxes.
+//   more: pieces seen beyond the 20 in the list. On a very full table it is the model's own count: say "about".
+//   Ask for a second photo.
+//   throws LoupeError like appraise() when the photo itself could not be read (no network, limit, cancelled), or when
+//   there are too many pieces to tell apart (code 'bad_output', message says to move closer)
+engine.scanItem(item, opts) -> Promise<Item>        // one item on demand: waiting, retry, unsure, or a user tap. Same id and label.
+//   opts: {kind, currency, notes, signal, ask?, ask_currency?, confirm?, confirmYear?, year?, photo?, onItem?(item)}
+//   confirm / confirmYear: the same dialogs as appraise(); pass them, so a coin with several matches can be settled.
+//   year: '2008' after a tap on a year chip. photo: a new close-up Blob that replaces the crop. onItem: status changes.
+//   Never throws except LoupeError 'aborted': any other failure is the item's status and message.
+engine.scanItems(items, opts) -> Promise<Item[]>    // optional shortcut, "Read the rest": all 'waiting' and 'error' items with
+//   the fewest calls. Prefer it to calling scanItem in a loop. opts as scanAuto. Returns the full array.
+engine.appraise([image], {...opts, seed})           // seed = item.seed from mode 'single': skips the first reading (no extra call)
+
+Item = {
+  id, label /* 1-based, reading order */, box_2d /* [ymin,xmin,ymax,xmax] 0-1000 in the photo */,
+  kind: 'watch'|'coin'|'banknote'|'unknown',
+  status: 'found'|'reading'|'pricing'|'done'|'unsure'|'waiting'|'error',
+  name: string|null, crop: Blob|null, analysis: object|null /* what appraise() returns: open it in the result sheet */,
+  value: {low, high, currency, basis, source: {name, url}, checked_at} | null,
+  message: string|null,                              // plain words, print as is
+  // optional
+  seed?,                                             // opaque: hand it back, never store it
+  wait?: 'read'|'price',                             // with 'waiting': what a tap will do
+  group?: string,                                    // same value = same catalogue piece and year ("3 of these")
+  value.mid?, value.sample? /* demo only: source.url is null, show "Sample" */,
+}
+// value.basis: 'catalogue'|'face_value'|'market_sold'|'market_asking'|'asking_listings' (demo: 'sample')
+```
+How to read it:
+- **Boxes**: `box_2d` of an item is on the whole photo. The boxes inside `analysis` (checks, item_box) are on `item.crop`, so open the sheet with the crop as its picture.
+- **single**: run today's flow with the full photo and `seed: items[0].seed`. `items` can be empty (nothing recognised): run today's flow without a seed, it says so itself.
+- **Found nothing after all**: a box that turns out to be no watch, coin or note is removed after reading and the labels move up; ids never change, so key the DOM by `id`. If only one piece is left, the mode is 'single'.
+- **done** has an analysis. Its value may be null: `message` says why (no sourced price).
+- **unsure** means Loupe will not claim it: too small, no catalogue match, several matches, or a date that changes the value. `analysis` may be set (what was read). Offer a closer photo, or `scanItem` with the dialogs.
+- **waiting** costs nothing until tapped. Watches: the free web searches are few, so at most 2 new watches are priced by themselves in each photo.
+- There is no ranking and no "best" piece: nothing sourced says which one to buy before a price and an asking price are known. Totals: add only items with a value, per currency, and say how many are left out.
+- Demo: `scanAuto(blob, {demoId})` with a DEMO_ITEMS id gives 'single'; without it, six watches ending in done, done without price, waiting and unsure. `?fail=item` makes the first one an error.
+
 `main.js` (A) is the only file that imports across areas. It owns routing, state, the dock, toasts, timing for stats, and the call to `computeDeal` before `hud.verdict`.
 
 ## 9. Parallel build rules

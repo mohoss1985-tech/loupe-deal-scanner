@@ -1,11 +1,12 @@
 // engine/gemini.js (Builder B). Gemini REST from the browser with the user's own key (localStorage only).
 // Two calls: (1) identify with a JSON schema + box_2d, no tools; (2) grounded pricing with google_search, no schema
 // (schema + search together is undocumented), parsed with extractJson. Citations from groundingMetadata.
-import { LoupeError, toB64, extractJson, errorFromHttp, fetchJson } from '../lib/util.js';
-import { IDENTIFY_SCHEMA, TRAY_SCHEMA, normalizeTray } from '../lib/schema.js';
-import { identifyPrompt, pricePrompt, trayPrompt } from '../lib/prompts.js';
+import { LoupeError, toB64, shrink, extractJson, errorFromHttp, fetchJson } from '../lib/util.js';
+import { IDENTIFY_SCHEMA, AUTO_DETECT_SCHEMA, TRAY_SCHEMA, normalizeTray } from '../lib/schema.js';
+import { identifyPrompt, autoPrompt, pricePrompt, trayPrompt } from '../lib/prompts.js';
 import { loadKeys } from '../lib/settings.js';
 import { runTwoCall } from '../lib/run.js';
+import { plainMulti } from '../lib/multi.js';
 
 const GEM_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 /** Checked 2026-12-21 on aistudio.google.com/docs/models: all support Google Search grounding. */
@@ -83,7 +84,17 @@ export function geminiStatus() {
 
 export function createGeminiEngine(settings = {}) {
   const model = settings?.model?.gemini || GEMINI_MODELS[0];
+  const ask = async (image, prompt, schema, opts) => {
+    const r = await gemCallChain(gemKey(), model, [{ text: prompt }, ...(await gemImageParts([image]))], { schema, signal: opts.signal });
+    const j = extractJson(r.text);
+    if (!j) throw new LoupeError('bad_output');
+    return j;
+  };
   return {
+    ...plainMulti('gemini', {
+      detect: async (image, opts) => ask(await shrink(image, 1536), autoPrompt(opts), AUTO_DETECT_SCHEMA, opts),
+      read: async (crop, opts) => ask(await shrink(crop, 1024), identifyPrompt({ ...opts, kind: 'auto' }), IDENTIFY_SCHEMA, opts),
+    }),
     id: 'gemini',
     label: 'Gemini',
     caps: { grounding: true, boxes: true },
@@ -94,6 +105,7 @@ export function createGeminiEngine(settings = {}) {
       return runTwoCall({
         engine: 'gemini', opts, onStage,
         identify: async () => {
+          if (opts.seed?.engine === 'gemini' && opts.seed.raw && imgParts.length === 1) return opts.seed.raw; // v2.7: already read by scanAuto
           const r = await gemCallChain(key, model, [{ text: identifyPrompt({ ...opts, imageCount: imgParts.length }) }, ...imgParts], { schema: IDENTIFY_SCHEMA, signal: opts.signal });
           const j = extractJson(r.text);
           if (!j) throw new LoupeError('bad_output');

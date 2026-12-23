@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#1a0b0f">
-<meta name="version" content="2.6.0">
+<meta name="version" content="2.7.0">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23C9A24A%22 stroke-width=%222.5%22 stroke-linecap=%22round%22%3E%3Ccircle cx=%2211%22 cy=%2211%22 r=%227%22/%3E%3Cpath d=%22m20 20-4-4%22/%3E%3C/svg%3E">
 <title>Loupe: flea-market deal scanner</title>
 <meta name="description" content="Point your phone at a vintage watch, coin or banknote at a flea market. Loupe identifies it, checks originality and condition, estimates resale and tells you BUY, NEGOTIATE or PASS for the asking price.">
-<meta name="claude:search" content="A camera-first flea-market deal scanner for vintage watches, banknotes and coins. Point at a piece, enter the asking price and get a BUY, NEGOTIATE or PASS verdict with the most you should pay, an originality checklist, condition, resale range and sources. Tray mode tags every piece on a tray and highlights the best deal. Saved pieces build a private collection with a running total.">
+<meta name="claude:search" content="A camera-first flea-market deal scanner for vintage watches, banknotes and coins. Point at a piece, enter the asking price and get a BUY, NEGOTIATE or PASS verdict with the most you should pay, an originality checklist, condition, resale range and sources. One photo is enough for a whole table: Loupe numbers every piece and prices each one it can source. Saved pieces build a private collection with a running total.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -18,7 +18,7 @@
 <body data-route="camera">
 <div class="app" id="app">
 
- <!-- Camera, scanning, result and tray all live on this always-dark stage -->
+ <!-- Camera, scanning, results and groups all live on this always-dark stage -->
  <section class="cam" id="cam" aria-label="Camera">
   <div class="stage" id="stage">
    <div class="stage-bg"></div>
@@ -30,7 +30,7 @@
 
   <header class="topbar">
    <button type="button" class="glassbtn modechip" id="modeBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="modeMenu">
-    <span class="dot" aria-hidden="true"></span><span class="vh">Loupe, item type: </span><span class="chip-k" aria-hidden="true">Type</span><span id="modeLabel">Not sure</span>
+    <span class="vh">Item type: </span><span id="modeLabel">Any item</span>
     <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
    </button>
    <span class="demobadge" id="demoBadge" hidden>Sample mode</span>
@@ -38,16 +38,14 @@
    <a class="glassbtn" href="#settings" aria-label="Settings" id="setBtn"></a>
   </header>
   <ul class="menu glass" id="modeMenu" role="menu" aria-label="Item type" hidden>
-   <li role="none"><button type="button" role="menuitemradio" data-kind="auto" aria-checked="true">Not sure<small>Loupe works it out</small></button></li>
+   <li role="none"><button type="button" role="menuitemradio" data-kind="auto" aria-checked="true">Any item<small>Loupe works it out</small></button></li>
    <li role="none"><button type="button" role="menuitemradio" data-kind="watch" aria-checked="false">Watch</button></li>
    <li role="none"><button type="button" role="menuitemradio" data-kind="coin" aria-checked="false">Coin</button></li>
    <li role="none"><button type="button" role="menuitemradio" data-kind="banknote" aria-checked="false">Banknote</button></li>
   </ul>
 
-  <div class="pill glass" id="pill" role="status" hidden></div>
-  <div id="hud" hidden></div>
-  <p class="hint glass" id="hint">Point at one piece and tap</p>
-  <div class="status glass" id="status" role="status" aria-live="polite" hidden><i class="pulse" aria-hidden="true"></i><span id="statusText">Looking closely…</span></div>
+  <button type="button" class="pill glassbtn" id="pill" hidden></button>
+  <p class="hint glass" id="hint">One piece, or the whole table</p>
 
   <nav class="dock glass" id="dock" aria-label="Scan controls">
    <div class="firstrun" id="firstrun" hidden></div>
@@ -61,13 +59,9 @@
      <label for="ask">Asking price</label><span class="cur" id="askCur" aria-hidden="true">$</span>
      <input id="ask" inputmode="decimal" autocomplete="off" enterkeyhint="done" placeholder="">
     </div>
-    <button type="button" class="glassbtn" id="noteBtn" aria-expanded="false" aria-controls="noterow" aria-label="Add a note">
-     <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+    <button type="button" class="glassbtn" id="noteBtn" aria-expanded="false" aria-controls="noterow" >
+     <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg><span>Note</span>
     </button>
-    <div class="seg" role="group" aria-label="Scan mode">
-     <button type="button" id="segSingle" aria-pressed="true">Single</button>
-     <button type="button" id="segTray" aria-pressed="false">Tray</button>
-    </div>
    </div>
    <div class="dock-main">
     <label class="dockbtn" id="galBtn">
@@ -81,12 +75,13 @@
      <span>Collection</span><span class="count num" id="colCount" hidden>0</span>
     </a>
    </div>
-   <div class="cancel"><button type="button" class="btn" id="cancelBtn" style="background:transparent;border-color:var(--glass-edge);color:var(--on-glass)">Cancel</button></div>
    <input class="vh" id="capIn" type="file" accept="image/*" capture="environment" tabindex="-1" aria-hidden="true">
+   <input class="vh" id="closeIn" type="file" accept="image/*" capture="environment" tabindex="-1" aria-hidden="true">
   </nav>
  </section>
 
  <aside id="sheet"></aside>
+ <div class="actbar" id="actbar" role="toolbar" aria-label="Actions" hidden></div>
 
  <main class="page" id="view-collection" aria-label="Collection"></main>
  <main class="page" id="view-settings" aria-label="Settings"></main>

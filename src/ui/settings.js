@@ -4,10 +4,10 @@ import { FEES } from '../lib/deal.js';
 import { loadSettings, saveSettings, loadKeys, saveKeys, forgetKeys } from '../lib/settings.js';
 import { sessionStats } from '../lib/stats.js';
 import { MODELS, engineStatus, engineLimits, availableEngines, createGeminiEngine, createOpenrouterEngine } from '../engine/index.js';
-import { uiIcon } from './hud.js';
+import { uiIcon, uiDay } from './hud.js';
 
 /** Shown in Settings so a cached old build can be spotted (audit P0-4). Keep in step with index.html meta. */
-export const LOUPE_VERSION = '2.6.0';
+export const LOUPE_VERSION = '2.7.0';
 
 const SET_CURRENCIES = ['USD', 'EUR', 'GBP', 'CHF', 'CAD', 'AUD', 'JPY', 'AED', 'MAD'];
 const SET_MARKETS = [['Global', 'Global'], ['Europe', 'Europe'], ['US', 'United States'], ['UK', 'United Kingdom'], ['Middle East', 'Middle East'], ['Asia', 'Asia']];
@@ -69,7 +69,7 @@ export function renderSettings(rootEl, { onChange = () => {}, currentEngine = nu
         <div class="field"><label for="st-ship">Shipping (${esc(s.currency)})</label><input id="st-ship" inputmode="decimal" value="${s.deal.shipping ?? 8}"></div>
         <div class="field"><label for="st-roi">Target return %</label><input id="st-roi" inputmode="decimal" value="${Math.round((s.deal.roi ?? 0.5) * 100)}"></div>
       </div>
-      <p class="muted" style="margin-top:10px">Fees checked ${esc(FEES.checked)}: eBay 15 % on watches up to $1,000 (then 6.5 %), 13.25 % on coins and notes, plus a $0.30–0.40 order fee. Chrono24 6.5 %, Catawiki 12.5 %. Pay up to = what you'd net after fees and shipping, divided by (1 + target return).</p>
+      <details class="fold"><summary><h3>How fees are counted</h3>${uiIcon('chevron-down')}</summary><div class="fold-in"><p class="muted">Fees checked ${esc(uiDay(FEES.checked))}: eBay 15 % on watches up to $1,000 (then 6.5 %), 13.25 % on coins and notes, plus a $0.30–0.40 order fee. Chrono24 6.5 %, Catawiki 12.5 %. Pay up to = what you'd net after fees and shipping, divided by (1 + target return).</p></div></details>
     </section>
 
     <section class="set-sec" aria-labelledby="st-mkt"><h2 id="st-mkt">Market</h2>
@@ -79,7 +79,7 @@ export function renderSettings(rootEl, { onChange = () => {}, currentEngine = nu
       </div>
       <div class="field" style="margin-top:16px"><span class="lbl" id="st-th">Theme</span>
         <div class="segl" role="group" aria-labelledby="st-th">${['auto', 'light', 'dark'].map((t) => `<button type="button" data-theme="${t}" aria-pressed="${s.theme === t}">${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}</div>
-        <p class="muted">The camera stays dark either way.</p></div>
+        <p class="muted">Light also makes the result easier to read in bright sun. The camera stays dark.</p></div>
     </section>
 
     <section class="set-sec" aria-labelledby="st-ses"><h2 id="st-ses">This session</h2>
@@ -89,7 +89,7 @@ export function renderSettings(rootEl, { onChange = () => {}, currentEngine = nu
         <div><small>Verdict (median)</small><b>${setSecs(st.verdict_ms)}</b></div>
         <div><small>With an asking price</small><b>${st.priced_pct ?? 0} %</b></div>
       </div>
-      <p class="muted" style="margin-top:10px">BUY ${st.counts.BUY} · NEGOTIATE ${st.counts.NEGOTIATE} · PASS ${st.counts.PASS} · CAN'T TELL ${st.counts.CANT_TELL}</p>`
+      <p class="muted" style="margin-top:10px">${st.counts.BUY} buy, ${st.counts.NEGOTIATE} negotiate, ${st.counts.PASS} pass, ${st.counts.CANT_TELL} can't tell</p>`
       : '<p class="muted">No scans yet in this session. Timings and verdict counts show here after your first scan.</p>'}
       <p class="muted" style="margin-top:8px">Counted on this device only. Nothing is tracked.</p>
     </section>
@@ -97,7 +97,7 @@ export function renderSettings(rootEl, { onChange = () => {}, currentEngine = nu
     <section class="set-sec"><h2>About the estimates</h2>
       <p class="muted">Loupe reads photos with the engine you pick. The Precise engine prices coins and banknotes from the Numista catalogue, only after you confirm the match. AI engines estimate resale from public listings when they can search, or from the model's own knowledge when they can't (marked "Model estimate"). It is not a certified appraisal: authenticate anything valuable with a specialist before buying or selling.</p>
     </section>
-    <p class="version" data-version>Loupe ${esc(LOUPE_VERSION)} · ${artifact ? 'inside Claude' : 'GitHub Pages'} · engine: ${esc(SET_ENGINE_INFO[currentEngine]?.label || currentEngine || '—')}</p>
+    <p class="version" data-version>Loupe ${esc(LOUPE_VERSION)}, ${artifact ? 'inside Claude' : 'GitHub Pages'}, engine: ${esc(SET_ENGINE_INFO[currentEngine]?.label || currentEngine || '—')}</p>
   </div>`;
 
   const $ = (sel) => rootEl.querySelector(sel);
@@ -116,7 +116,7 @@ export function renderSettings(rootEl, { onChange = () => {}, currentEngine = nu
     const box = $('[data-keybox]');
     const info = SET_ENGINE_INFO[id];
     if (!info?.keyName) {
-      box.innerHTML = artifact ? '' : `<p class="muted" style="margin-top:12px">${id === 'demo' ? 'Demo uses three sample pieces and a tray with scripted results, so you can see every screen without a key.' : ''}</p>
+      box.innerHTML = artifact ? '' : `<p class="muted" style="margin-top:12px">${id === 'demo' ? 'Demo uses three sample pieces and a photo of six watches with scripted results, so you can see every screen without a key.' : ''}</p>
         ${Object.keys(loadKeys()).length ? `<button type="button" class="btn" data-forget style="margin-top:12px">${uiIcon('trash')}Forget keys</button>` : ''}`;
       wireForget();
       return;

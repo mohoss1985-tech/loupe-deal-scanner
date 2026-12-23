@@ -333,7 +333,7 @@ try {
   const cat = { title: '20 Euro Cents (1st map)', issuer: 'Germany', url: 'https://en.numista.com/catalogue/pieces109.html', checked_at: '2026-12-22T10:00:00Z', grade: 'vf' };
   const coin = S.priceSourceHtml({ engine: 'precise', price_basis: 'catalogue', catalogue: cat, grade_prices: { grade: 'vf' } });
   T('coin: Numista type page link, new tab', /href="https:\/\/en\.numista\.com\/catalogue\/pieces109\.html" target="_blank" rel="noopener"/.test(coin), true);
-  T('coin: says catalogue guide + checked date', /Catalogue guide/.test(coin) && /checked 2026-12-22/.test(coin), true);
+  T('coin: says catalogue guide + checked date', /Catalogue guide/.test(coin) && /checked 22 Dec 2026/i.test(coin), true);
   const face = S.priceSourceHtml({ engine: 'precise', price_basis: 'face_value', catalogue: cat });
   T('face value: legal tender + Numista link', /Face value \(legal tender\)/.test(face) && /pieces109\.html/.test(face), true);
   const mkt = { status: 'ok', n: 4, basis: 'asking', basis_label: M.marketBasisLabel('asking', 4), sources: [...items, { ...items[1], url: 'https://www.ebay.com/itm/9', site: 'eBay' }, { ...items[1], url: 'https://www.ebay.com/itm/10', site: 'eBay' }], search_links: links, checked_at: '2026-12-22T11:00:00Z', fx_note: 'Converted USD to EUR.' };
@@ -342,7 +342,7 @@ try {
   T('watch: sold/asking labels', /ps-kind asking">asking/.test(w) && /ps-kind sold">sold/.test(w), true);
   T('watch: "See all 4 sources"', /See all 4 sources/.test(w), true);
   T('watch: links go to result pages, new tab', /href="https:\/\/www\.chrono24\.com\/a--id5\.htm" target="_blank" rel="noopener"/.test(w), true);
-  T('watch: checked date', /checked 2026-12-22/.test(w), true);
+  T('watch: checked date', /checked 22 Dec 2026/i.test(w), true);
   const none = S.priceSourceHtml({ engine: 'precise', price_basis: 'none', market: { status: 'none', sources: [], search_links: links, checked_at: '2026-12-22T11:00:00Z' } });
   T('watch fallback: honest + Chrono24 and eBay sold searches', /No live prices found/.test(none) && /chrono24\.com\/search/.test(none) && /LH_Sold=1/.test(none) && />eBay sold</.test(none), true);
   T('other engines: no source block', S.priceSourceHtml({ engine: 'gemini', price_basis: 'sold_listings' }), '');
@@ -371,10 +371,10 @@ try {
   T('mint letter not read -> flagged, largest mintage', (({ issue, mint_status, mints }) => [issue.id, mint_status, mints])(N.pickIssue(iss, '1951')), [2, 'unread', ['D', 'F', 'J']]);
   const cat = { title: '5 Deutsche Mark', issuer: 'Germany', url: 'https://en.numista.com/x', weight: 11.2, size: 29, demonetized: true, demonetized_on: '1975-08-01', mint_status: 'unread', mints: ['D', 'F'], issue: { year: 1951, mint_letter: 'F', mintage: 24000000 } };
   T('unread mint: no mintage claimed', /24,000,000/.test(S.preciseHtml({ engine: 'precise', catalogue: cat })), false);
-  T('coin facts: weight, size, end of legal tender', ['11.2 g', '29 mm', 'ended 1975-08-01'].every((x) => S.coinFactsHtml(cat).includes(x)), true);
+  T('coin facts: weight, size, end of legal tender', ['11.2 g', '29 mm', 'ended 1 Aug 1975'].every((x) => S.coinFactsHtml(cat).includes(x)), true);
   const melt = { value: 12.53, currency: 'EUR', metal: 'silver', fineness: 0.835, fine_grams: 10.02, weight: 12, spot: { usd_oz: 41.58, at: '2026-12-22T10:00:00Z' }, fx: { source: 'ECB' }, source: { name: 'gold-api.com', url: 'https://api.gold-api.com/price/XAG' } };
   const mh = S.meltHtml({ value_mid: 11.96, currency: 'EUR', melt });
-  T('metal value: sum, source link and day', ['12.53', 'Higher than the catalogue', 'https://api.gold-api.com/price/XAG', '2026-12-22'].every((x) => mh.includes(x)), true);
+  T('metal value: sum, source link and day', ['12.53', 'Higher than the catalogue', 'https://api.gold-api.com/price/XAG', '22 Dec 2026'].every((x) => mh.includes(x)), true);
   // every fact in the dataset has a page behind it
   const known = (s) => /^https:\/\//.test(R.wrSource(s).url) && !!R.wrSource(s).name;
   const lines = R.WATCH_BRANDS.flatMap((b) => [...(b.facts || []), ...(b.date || []), ...(b.flags || [])].map((x) => x[1]).concat((b.lines || []).map((l) => l[3])));
@@ -409,6 +409,177 @@ try {
   } finally { globalThis.fetch = real; }
 } catch (e) {
   fail('v2.6 check crashed: ' + (e.stack || e.message));
+}
+
+// ---- v2.7: several pieces in one photo ----
+try {
+  const imp = (f) => import(pathToFileURL(join(ROOT, f)).href);
+  const M = await imp('src/lib/multi.js'), N = await imp('src/lib/numis.js'), S = await imp('src/lib/schema.js'), Pr = await imp('src/lib/prompts.js');
+  const E = await imp('src/engine/precise.js'), D = await imp('src/engine/demo.js'), { default: W } = await imp('worker/src/index.js');
+  const T = (name, got, want) => (JSON.stringify(got) === JSON.stringify(want) ? ok(`v2.7: ${name}`) : fail(`v2.7: ${name}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`));
+  // boxes
+  const P = (kind, ...box_2d) => ({ kind, box_2d }), clean = (...l) => M.cleanPieces(l).pieces.map((x) => x.kind[0] + x.box_2d.join());
+  T('a small coin is kept, a sliver and a broken box are not', clean(P('coin', 10, 10, 40, 35), P('coin', 5, 5, 6, 500), P('coin', 1, 2, 3)), ['c10,10,40,35']);
+  T('same piece twice = one box', clean(P('coin', 100, 100, 300, 300), P('coin', 105, 95, 305, 298)).length, 1);
+  T('two coins overlapping by half = two', clean(P('coin', 100, 100, 300, 300), P('coin', 100, 200, 300, 400)).length, 2);
+  T('a coin on a banknote = two', clean(P('banknote', 100, 100, 500, 900), P('coin', 200, 600, 400, 700)).length, 2);
+  T('the dial of a boxed watch is dropped', clean(P('watch', 0, 100, 900, 400), P('watch', 300, 120, 600, 380)), ['w0,100,900,400']);
+  T('a box around the group is dropped', clean(P('coin', 0, 0, 500, 500), P('coin', 0, 0, 240, 240), P('coin', 250, 0, 490, 240), P('coin', 0, 250, 240, 490)).length, 3);
+  T('reading order with uneven rows', clean(P('coin', 520, 100, 620, 200), P('coin', 130, 600, 230, 700), P('coin', 100, 100, 200, 200)), ['c100,100,200,200', 'c130,600,230,700', 'c520,100,620,200']);
+  const grid = Array.from({ length: 25 }, (_, i) => P('coin', 20 + 190 * Math.floor(i / 5), 20 + 190 * (i % 5), 120 + 190 * Math.floor(i / 5), 120 + 190 * (i % 5)));
+  T('25 pieces: 20 processed, 5 more', [M.cleanPieces(grid).pieces.length, M.cleanPieces(grid).more], [20, 5]);
+  // values: only with a source
+  const val = { value_low: 1, value_mid: 2, value_high: 3, currency: 'EUR' }, src = { url: 'https://en.numista.com/x', checked_at: 'd' };
+  T('model estimate is no value', [M.itemValue({ ...val, price_basis: 'model_estimate' }), M.itemValue({ ...val, price_basis: 'sold_listings' }), M.itemValue({ ...val, price_basis: 'market_sold', market: { sources: [] } }), M.itemValue({ ...val, value_mid: null, price_basis: 'catalogue', catalogue: src })], [null, null, null, null]);
+  T('catalogue value carries source and day', M.itemValue({ ...val, price_basis: 'catalogue', catalogue: src }), { low: 1, mid: 2, high: 3, currency: 'EUR', basis: 'catalogue', source: { name: 'Numista', url: src.url }, checked_at: 'd' });
+  const tr = S.normalizeTray({ items: [{ guess: 'a', est_low: 5, est_high: 9, score: 0.9, box_2d: [0, 0, 400, 400] }] });
+  T('tray: guessed prices, score and best are dropped', [tr.items[0].est_low, tr.items[0].est_high, tr.items[0].score, tr.items[0].best], [null, null, null, false]);
+  T('prompts ask for no price', /est_low|resale range|score 0-1/.test(Pr.trayPrompt({}) + Pr.autoPrompt({})), false);
+  // euro coins as a ruler: real readings of tools/fixtures/multi/euro-coins-17.jpg
+  const euro = (v, seen, size, y, x, more = {}) => ({ size, box_2d: [y, x, y + 100, x + 100], clues: { category: 'coin', face_currency: 'EUR', face_value: v, denomination_visible: seen, metal: 'nordic_gold', edge: 'spanish_flower', notches: 7, ...more } });
+  const coins = [euro(0.1, true, 188, 300, 480), euro(0.1, true, 193, 400, 360), euro(0.2, true, 215, 350, 590), euro(0.2, false, 174, 160, 430), euro(0.2, false, 200, 160, 560)];
+  M.sizeHints(coins);
+  T('a 10 cent read as a 20: outline dropped; a true 20 stays', coins.slice(3).map((x) => x.clues.edge), ['unknown', 'spanish_flower']);
+  const lone = [euro(0.1, true, 188, 300, 480), euro(0.2, false, 100, 160, 430)]; M.sizeHints(lone);
+  T('one neighbour is no ruler', [lone[1].clues.edge, lone[1].clues.size_mm], ['spanish_flower', undefined]);
+  // catalogue words
+  T('"1 dollar" is not a 1/200 dollar', N.candidateScore({ title: '½ Cent "1⁄200 Dollar Liberty Cap"', issuer: { name: 'United States' } }, { q: '1 dollar', country: 'United States' }) < 0.7, true);
+  T('design words', [E.prDesignQuery({ face_currency: 'USD', face_value: 0.5, denomination: '50 cents' }, 'Kennedy'), E.prDesignQuery({ face_currency: 'USD', face_value: 1 }, 'Walking Liberty'), E.prDesignQuery({ denomination: '5 francs' }, 'Semeuse')], ['half dollar Kennedy', '1 dollar silver eagle', '5 francs Semeuse']);
+
+  // the engine against a scripted Worker
+  const g = globalThis, saved = { fetch: g.fetch, Image: g.Image, document: g.document, FileReader: g.FileReader, c: URL.createObjectURL, r: URL.revokeObjectURL };
+  g.Image = class { set src(_) { this.naturalWidth = this.width = 2000; this.naturalHeight = this.height = 2000; queueMicrotask(() => this.onload()); } };
+  g.document = { createElement: () => ({ getContext: () => ({ drawImage() {} }), toBlob(cb) { cb(new Blob(['x'.repeat(200)], { type: 'image/jpeg' })); } }) };
+  g.FileReader = class { readAsDataURL() { this.result = 'data:,' + 'A'.repeat(200); queueMicrotask(() => this.onload()); } };
+  URL.createObjectURL = () => 'x'; URL.revokeObjectURL = () => {};
+  try {
+    const photo = new Blob(['p'], { type: 'image/jpeg' });
+    const coin = (o = {}) => ({ is_item: true, readable: true, category: 'coin', name: '5 francs, France, 1960', country: 'France', denomination: '5 francs', denomination_visible: true, face_value: 5, face_currency: '', year: '1960', year_confidence: 0.95, date_box: [800, 400, 900, 600], metal: 'silver', edge: 'milled', notches: 0, search_query: '5 francs', numista_grade: 'vf', checks: [], confidence: 'high', ...o });
+    const watch = (m, o = {}) => ({ is_item: true, readable: true, category: 'watch', name: `Seiko ${m}`, issuer_or_maker: 'Seiko', model: m, checks: [], confidence: 'high', ...o });
+    const cell = (i) => [20 + 190 * Math.floor(i / 5), 20 + 190 * (i % 5), 170 + 190 * Math.floor(i / 5), 170 + 190 * (i % 5)];
+    /** things: clues per piece. o: overrides per path -> answer | [status, body]. Returns calls and the engine. */
+    const world = (things, o = {}) => {
+      const calls = []; let next = 0;
+      const std = {
+        auto: () => ({ pieces: things.map((c, i) => ({ kind: c.category, box_2d: cell(i) })), count: things.length, clues: things.length === 1 ? { ...things[0] } : null }),
+        crops: (b) => ({ crops: b.images.map((_, i) => { const c = things[next++]; return c && { n: i + 1, ...c }; }).filter(Boolean) }),
+        dates: (b) => ({ reads: b.images.map((_, i) => ({ n: i + 1, year: '1960', year_confidence: 0.95 })) }),
+        read: () => ({ read: { year: '1960', year_confidence: 0.95, date_box: [1, 1, 100, 100] } }), date: () => ({ read: { year: '1960', year_confidence: 0.95 } }),
+        '/candidates': (q) => ({ exact: true, candidates: [{ id: 679, title: '5 Francs', issuer: 'France', min_year: 1959, max_year: 1969, score: 0.95, fits: true, y: q.get('year') }] }),
+        '/prices': () => ({ type: { id: 679, title: '5 Francs', issuer: 'France', url: 'https://en.numista.com/catalogue/pieces679.html' }, issue: { year: 1960 }, prices: [{ grade: 'vf', price: 11.96 }], currency: 'EUR', source: { url: 'https://en.numista.com/catalogue/pieces679.html' }, checked_at: '2026-12-23' }),
+        '/comps': () => [501, { error: 'not_configured' }],
+        '/market': (q) => (q.get('peek') ? { status: 'not_cached' } : { status: 'ok', basis: 'sold', n: 4, low: 80, mid: 100, high: 120, currency: 'EUR', sources: [{ site: 'EveryWatch', url: 'https://everywatch.com/1', price: 100, currency: 'EUR', kind: 'sold', used: true }], checked_at: 'd' }),
+      };
+      g.fetch = async (u, init) => {
+        if (init?.signal?.aborted) throw Object.assign(new Error(), { name: 'AbortError' });
+        const url = new URL(String(u)), body = init?.body ? JSON.parse(init.body) : null, key = body ? body.mode || 'identify' : url.pathname;
+        calls.push(key + (url.searchParams.get('peek') ? '?peek' : ''));
+        const f = o[key] || std[key], a = f(body || url.searchParams, calls.filter((x) => x === key).length);
+        const [st, j] = Array.isArray(a) ? a : [200, a];
+        return new Response(JSON.stringify(j), { status: st });
+      };
+      const count = (k) => calls.filter((x) => x === k).length;
+      return { calls, count, eng: E.createPreciseEngine({ currency: 'EUR' }) };
+    };
+    const st = (r) => r.items.map((x) => x.status).join(' '), tally = (r) => r.items.map((x) => x.status).sort().join(' '); // calls run side by side: which item gets which answer may vary
+    const busy = () => [429, { error: 'rate_limited', message: 'wait' }];
+
+    // one piece: no wasted call
+    let w = world([coin()]);
+    let r = await w.eng.scanAuto(photo, { onItems: () => fail('v2.7: onItems called for one piece') });
+    const a1 = await w.eng.appraise([photo], { seed: r.items[0].seed });
+    T('one piece: single, and appraise reuses the reading', [r.mode, r.items.length, a1.name, a1.value_mid, w.count('auto'), w.count('identify'), w.count('read'), w.count('date')], ['single', 1, '5 Francs, France, 1960', 11.96, 1, 0, 1, 1]);
+    // six of the same coin
+    w = world(Array(6).fill(coin())); const seen = [];
+    r = await w.eng.scanAuto(photo, { onItems: (l) => seen.push(l) });
+    T('six identical coins: read in 2 calls, dated in 1, one lookup', [r.mode, st(r), w.count('crops'), w.count('dates'), w.count('/candidates'), w.count('/prices'), w.count('/comps') <= 3], ['multi', 'done done done done done done', 2, 1, 1, 1, true]);
+    T('first update is the boxes, labels 1 to 6', [seen[0].map((x) => x.status + x.label).join(' '), seen[0] !== seen[1]], ['found1 found2 found3 found4 found5 found6', true]);
+    T('value with source and day, same group', [r.items[0].value.mid, r.items[0].value.source, r.items[0].value.checked_at, new Set(r.items.map((x) => x.group)).size], [11.96, { name: 'Numista', url: 'https://en.numista.com/catalogue/pieces679.html' }, '2026-12-23', 1]);
+    T('a crop per item, and an analysis the sheet can open', [r.items.every((x) => x.crop instanceof Blob), r.items[0].analysis.price_basis, r.items[0].analysis.fields.year.status], [true, 'catalogue', 'read']);
+    // 20 pieces stay under 10 AI calls a minute
+    w = world(Array(20).fill(coin())); r = await w.eng.scanAuto(photo, {});
+    T('20 pieces: 8 AI calls', [r.items.length, w.count('auto') + w.count('crops') + w.count('dates')], [20, 8]);
+    // what is no piece goes away, the unreadable says so, a missing answer can be retried
+    w = world([coin(), coin({ is_item: false }), coin({ readable: false, name: '' }), coin({ category: 'other' })]); r = await w.eng.scanAuto(photo, {});
+    T('not a piece: removed, labels close up; unreadable asks for a closer photo', [r.items.map((x) => x.label + x.status), /closer photo/.test(r.items[1].message), r.items[1].value], [['1done', '2unsure', '3unsure'], true, null]);
+    w = world([coin(), coin({ is_item: false })]); r = await w.eng.scanAuto(photo, {});
+    T('only one real piece left -> single, read again on the full photo', [r.mode, r.items.length, r.items[0].seed], ['single', 1, undefined]);
+    w = world([coin(), coin(), coin()], { crops: () => ({ crops: [{ n: 1, ...coin() }, { n: 3, ...coin() }] }) }); r = await w.eng.scanAuto(photo, {});
+    T('a piece missing from the answer fails alone', st(r), 'done error done');
+    // reading limit
+    w = world(Array(10).fill(coin()), { crops: (b, n) => (n === 2 ? busy() : { crops: b.images.map((_, i) => ({ n: i + 1, ...coin() })) }) }); r = await w.eng.scanAuto(photo, {});
+    T('reading limit: the rest waits, nothing fails', [new Set(r.items.map((x) => x.status)).has('error'), r.items.some((x) => x.status === 'done'), r.items.filter((x) => x.status === 'waiting').every((x) => x.wait === 'read' && /free reading limit/.test(x.message))], [false, true, true]);
+    r = { items: await w.eng.scanItems(r.items, {}) };
+    T('"read the rest": one more call finishes them', [st(r), w.count('crops')], [Array(10).fill('done').join(' '), 4]);
+    // lookup limit and a failure on one item
+    const five = Array.from({ length: 5 }, (_, i) => coin({ denomination: `${i + 1} francs`, search_query: `${i + 1} francs` }));
+    w = world(five, { '/candidates': (q) => (q.get('q') === '2 francs' ? [502, { error: 'upstream', message: 'x' }] : { exact: true, candidates: [{ id: 1, title: 'T', issuer: 'France', fits: true }] }) }); r = await w.eng.scanAuto(photo, {});
+    T('one failed lookup stays with its item', tally(r), 'done done done done error');
+    w = world(five, { '/candidates': busy }); r = await w.eng.scanAuto(photo, {});
+    T('lookup limit: all wait for a tap, few calls spent', [st(r), r.items[0].wait, w.count('/candidates') <= 3], [Array(5).fill('waiting').join(' '), 'price', true]);
+    // never a near match, never a year nobody saw
+    w = world([coin(), coin({ year: '1878', date_box: [] })], { '/candidates': (q) => (q.get('year') ? { exact: true, candidates: [{ id: 1, title: 'T', issuer: 'France', fits: true }] } : { exact: false, candidates: [{ id: 2, title: 'Near', issuer: 'France', score: 0.95, fits: true }] }) }); r = await w.eng.scanAuto(photo, {});
+    T('no confirmed match = no value; a year without a place on the coin is no year', [r.items[1].status, r.items[1].value, /1878|Near/.test(r.items[1].name), /no readable date/.test(r.items[1].message)], ['unsure', null, false, true]);
+    w = world([coin(), coin()], { dates: () => [502, { error: 'upstream' }], '/prices': (q) => ({ type: { id: 679, title: '5 Francs', issuer: 'France', url: 'https://en.numista.com/x' }, issue: { year: +q.get('year') }, prices: [{ grade: 'vf', price: q.get('year') === '1960' ? 12 : 90 }], currency: 'EUR' }) }); r = await w.eng.scanAuto(photo, {});
+    T('date not checked close up: the year is asked, never stated', [r.items[0].status, r.items[0].value, /1960/.test(r.items[0].name), /could be 1960 or/.test(r.items[0].message)], ['unsure', null, false, true]);
+    const fixed = await w.eng.scanItem(r.items[0], { year: '1960' });
+    T('the year tapped settles it', [fixed.status, fixed.value?.mid, fixed.id === r.items[0].id], ['done', 12, true]);
+    w = world([coin(), coin({ design: 'Kennedy', denomination: '50 cents', face_value: 0.5, face_currency: 'USD', year: '1964' })], { dates: () => ({ reads: [{ n: 1, year: '1960', year_confidence: 0.95 }, { n: 2, year: '1964', year_confidence: 0.85, year_alternatives: ['1954'] }] }),
+      '/candidates': (q) => (q.get('design') && q.get('year') !== '1964' ? { exact: false, candidates: [{ id: 9, title: 'K', fits: false }] } : { exact: true, candidates: [{ id: 679, title: '½ Dollar', issuer: 'United States', fits: true }] }) }); r = await w.eng.scanAuto(photo, {});
+    T('a year the design was never struck in is ruled out', [r.items[1].status, r.items[1].analysis.year_check, /1964/.test(r.items[1].name)], ['done', null, true]);
+    // watches: two searches by themselves, the rest on a tap, the same watch once
+    w = world([watch('Sportsmatic'), watch('Pogue'), watch('Pogue'), watch('Turtle'), watch('Lord Matic')]); r = await w.eng.scanAuto(photo, {});
+    T('five watches: two searches, twins share one, two wait', [st(r), w.count('/market'), w.count('/market?peek'), r.items[3].wait, r.items[3].value], ['done done done waiting waiting', 2, 4, 'price', null]);
+    const tapped = await w.eng.scanItem(r.items[3], {});
+    T('a tap prices the waiting watch, no new reading', [tapped.status, tapped.value.mid, tapped.value.source.name, w.count('/market'), w.count('crops')], ['done', 100, 'EveryWatch', 3, 2]);
+    w = world([watch('A1x'), watch('B2x')], { '/market': () => busy() }); r = await w.eng.scanAuto(photo, {});
+    T('search limit: the watch waits', [st(r), /limit/.test(r.items[0].message)], ['waiting waiting', true]);
+    // cancel, nothing found, too many, old Worker
+    const ac = new AbortController(); w = world(Array(8).fill(coin()), { crops: (b) => { ac.abort(); return { crops: [] }; } });
+    T('cancel stops the whole scan', await w.eng.scanAuto(photo, { signal: ac.signal }).then(() => 'ran', (e) => e.code), 'aborted');
+    w = world([]); r = await w.eng.scanAuto(photo, {});
+    T('nothing found: single without items, one call', [r.mode, r.items.length, w.calls.length], ['single', 0, 1]);
+    w = world([], { auto: (b) => (b.focus ? { pieces: [0, 1, 2].map((i) => ({ kind: 'coin', box_2d: cell(i) })), count: 60 } : { pieces: [], count: 60 }), crops: (b) => ({ crops: b.images.map((_, i) => ({ n: i + 1, ...coin() })) }) }); r = await w.eng.scanAuto(photo, {});
+    T('too many to list: asks for the clearest, says how many are left', [r.mode, r.items.length, r.more], ['multi', 3, 57]);
+    w = world([], { auto: () => ({ pieces: [], count: 60 }) });
+    T('still none: a clear message, not a wrong single result', await w.eng.scanAuto(photo, {}).catch((e) => /up to 20 at a time/.test(e.message)), true);
+    w = world([], { auto: () => ({ clues: coin({ item_box: [100, 100, 500, 500] }) }) }); r = await w.eng.scanAuto(photo, {});
+    T('new page on the old Worker: a normal single scan', [r.mode, !!r.items[0].seed], ['single', true]);
+
+    // engines without a catalogue: never a value
+    let reads = 0;
+    const plain = M.plainMulti('gemini', { detect: async () => ({ pieces: grid.slice(0, 10) }), read: async () => { reads++; return { category: 'watch', name: 'Seiko', value_mid: 500, value_low: 400, value_high: 600, checks: [] }; } });
+    r = await plain.scanAuto(photo, {});
+    T('own-key engines: 8 read, 2 on a tap, no value even if the model gives one', [reads, st(r), r.items.every((x) => x.value === null), r.items[0].analysis.value_mid, r.items[0].analysis.price_basis], [8, 'done done done done done done done done waiting waiting', true, null, 'none']);
+    T('own-key engines: reuse the single reading', (await M.plainMulti('claude', { detect: async () => ({ pieces: grid.slice(0, 1), single: { name: 'x' } }) }).scanAuto(photo, {})).items[0].seed, { engine: 'claude', raw: { name: 'x' } });
+    // demo
+    const demo = D.createDemoEngine(); const steps = [];
+    r = await demo.scanAuto(null, { onItems: (l) => steps.push(l.map((x) => x.status).join(' ')) });
+    T('demo: boxes first, then every end state', [steps[0], [...new Set(r.items.map((x) => x.status))].sort(), r.items.filter((x) => x.value).every((x) => x.value.sample && x.value.basis === 'sample' && x.value.source.url === null)], [Array(6).fill('found').join(' '), ['done', 'unsure', 'waiting'], true]);
+
+    // the Worker's own rules
+    const asked = []; let status = {};
+    g.fetch = async (u, init) => {
+      const url = String(u), m = url.match(/models\/([^:]+)/)?.[1];
+      if (m) { const b = JSON.parse(init.body); asked.push([m, b.contents[0].parts.filter((x) => x.inline_data).length]); if (status[m]) return new Response('{}', { status: status[m] }); return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"pieces":[],"reads":[],"count":0}' }] } }] })); }
+      asked.push([url, 0]); return new Response('{"rates":{"USD":1.07},"date":"d"}');
+    };
+    const env = { GEMINI_API_KEY: 'x', TAVILY_API_KEY: 'x', GROUNDING: 'off' };
+    const post = (mode, n, more) => W.fetch(new Request('https://l.test/identify', { method: 'POST', body: JSON.stringify({ mode, images: Array.from({ length: n }, () => ({ mime: 'image/jpeg', data: 'A'.repeat(200) })), ...more }) }), env, { waitUntil() {} }).then((x) => x.json());
+    await post('crops', 6); await post('dates', 12); await post('auto', 1);
+    T('Worker: at most 4 crops, 10 dates, 1 photo per call', asked.map((x) => x[1]), [4, 10, 1]);
+    asked.length = 0;
+    const peek = await W.fetch(new Request('https://l.test/market?kind=watch&brand=Ruhla&model=Eurochron&peek=1'), env, { waitUntil() {} }).then((x) => x.json());
+    T('Worker: peek never searches', [peek.status, asked.length], ['not_cached', 0]);
+    status = { 'gemini-3.8-flash': 429 }; asked.length = 0;
+    await post('auto', 1, { notes: 'a' }); await post('auto', 1, { notes: 'b' });
+    T('Worker: a model that said 429 is skipped on the next call', asked.map((x) => x[0]), ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3.5-flash']);
+  } finally {
+    Object.assign(g, { fetch: saved.fetch, FileReader: saved.FileReader, Image: saved.Image, document: saved.document }); URL.createObjectURL = saved.c; URL.revokeObjectURL = saved.r;
+    for (const k of ['Image', 'document', 'FileReader']) if (saved[k] === undefined) delete g[k];
+  }
+} catch (e) {
+  fail('v2.7 check crashed: ' + (e.stack || e.message));
 }
 
 // ---- camera release (v2.3.1): stream tracks are stopped after capture / on hide ----

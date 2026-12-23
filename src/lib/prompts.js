@@ -86,12 +86,27 @@ export function fullPrompt(opts = {}) {
     .replace(/Return ONLY a JSON object with these keys:\n[\s\S]*$/, `Return ONLY one JSON object that merges these two shapes:\n${PR_IDENTIFY_JSON}\n${PR_PRICE_JSON}`);
 }
 
-/** Tray: one photo of many items; box each and pick the best flip. */
+/** Shared wording of "find every piece" (the Worker has its own copy, tuned with tools/multi-eval.mjs). */
+const PR_FIND = `Find every separate watch, coin and banknote in the photo, up to 40, in reading order.
+One physical piece = one box: box_2d = [ymin,xmin,ymax,xmax] normalised 0-1000, tight around the WHOLE piece (a watch with its strap).
+Pieces that touch, overlap or are rotated each get their own box. Never box a part of a piece, a group or a row.
+Never box anything else: hands, price tags, labels, boxes, stands, holders, printed pictures, jewellery, tools.
+A montage of the front and back of the SAME piece is one piece.`;
+
+/** v2.7: one call for any photo. Lists the pieces and, if there is exactly one, reads it too. */
+export function autoPrompt(opts = {}) {
+  return `STEP 1. ${PR_FIND}
+STEP 2. Only if there is exactly one piece, also fill "single" as described below. With none or several, leave "single" out.
+Return ONLY a JSON object: {"pieces":[{"kind":"watch|coin|banknote|unknown","box_2d":[ymin,xmin,ymax,xmax]}],"single":{...}}
+"single" is the answer to this task:
+${identifyPrompt(opts)}`;
+}
+
+/** Tray: one photo of many items; box and name each. No prices, no ranking (v2.7). */
 export function trayPrompt(opts = {}) {
-  return `You are an expert flea-market picker for vintage watches, banknotes and coins.
+  return `You help a flea-market buyer look at a table of vintage watches, banknotes and coins.
 ${prCommon(opts)}
-The photo shows a tray or table with several items. Find every distinct ${opts.kind && opts.kind !== 'auto' ? opts.kind : 'watch, banknote or coin'} (up to 20).
-For each item return: guess (short identification, e.g. "Seiko 5 automatic"), est_low and est_high (rough resale range), score 0-1 (how likely it is an underpriced, worthwhile flip; rarer and more valuable = higher), box_2d = [ymin,xmin,ymax,xmax] normalised 0-1000 tightly around the item, and a short note (max 8 words).
-Also return a one-line summary such as "6 watches / 1 match".
-Return ONLY a JSON object: {"summary":"","currency":"ISO","items":[{"guess":"","est_low":number,"est_high":number,"score":0.0,"box_2d":[ymin,xmin,ymax,xmax],"note":""}]}`;
+${PR_FIND}
+For each piece also give guess (a short name from what is visible, e.g. "Seiko 5 automatic") and note (max 8 words on what is visible). Never give a price, a value or a ranking.
+Return ONLY a JSON object: {"summary":"e.g. 6 watches","items":[{"guess":"","box_2d":[ymin,xmin,ymax,xmax],"note":""}]}`;
 }

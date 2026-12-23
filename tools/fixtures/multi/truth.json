@@ -1,0 +1,23 @@
+{
+  "note": "What a person sees in each picture. box = [x0,y0,x1,y1] in pixels of the file, by eye. is = what the name must match to count as identified. maybe = pieces cut off or buried: neither missed nor false.",
+  "files": {
+    "euro-coins-17.jpg": { "items": [
+      { "box": [307,187,512,372], "is": "20 euro cent" }, { "box": [690,195,874,361], "is": "10 euro cent.*finland|finland.*10 euro cent" }, { "box": [895,202,1107,391], "is": "20 euro cent.*estonia|estonia.*20 euro cent" },
+      { "box": [429,313,662,533], "is": "(10|20|50) euro cent.*germany|germany.*(10|20|50) euro cent" }, { "box": [221,407,441,609], "is": "20 euro cent" }, { "box": [745,372,943,553], "is": "10 euro cent" },
+      { "box": [948,419,1172,633], "is": "20 euro cent" }, { "box": [1220,338,1455,547], "is": "20 euro cent" }, { "box": [585,480,783,670], "is": "10 euro cent" }, { "box": [390,528,587,697], "is": "10 euro cent" },
+      { "box": [196,611,375,811], "is": "euro cent.*greece|greece.*euro cent|10 euro cent" }, { "box": [324,617,547,832], "is": "5 euro cent" }, { "box": [765,561,1018,806], "is": "50 euro cent" }, { "box": [1277,570,1498,775], "is": "10 euro cent" },
+      { "box": [603,725,816,938], "is": "10 euro cent" }, { "box": [340,828,582,1080], "is": "20 euro cent" }, { "box": [916,765,1184,1038], "is": "50 euro cent" } ], "maybe": [] },
+    "us-silver.jpg": { "items": [
+      { "box": [333,33,706,365], "is": "silver eagle|dollar" }, { "box": [695,135,1070,482], "is": "silver eagle|dollar" }, { "box": [14,350,285,598], "is": "half dollar" }, { "box": [360,388,692,700], "is": "morgan|dollar" },
+      { "box": [918,10,1090,142], "is": "nickel|5 cent" }, { "box": [184,0,327,104], "is": "dime" }, { "box": [150,50,295,150], "is": "dime" } ],
+      "maybe": [[246,0,392,52],[240,0,360,16],[1095,0,1240,55],[900,0,1080,18],[1040,0,1130,12]] },
+    "mixed-overlap.jpg": { "items": [
+      { "box": [80,60,1253,745], "is": "silver certificate|1 dollar" }, { "box": [822,332,1115,628], "is": "morgan|dollar" }, { "box": [252,850,480,1078], "is": "20 euro cent.*france|france.*20 euro cent" },
+      { "box": [465,902,690,1128], "is": "20 euro cent.*france|france.*20 euro cent" }, { "box": [1130,620,1750,1235], "is": "ruhla" } ], "maybe": [] },
+    "watches-2.jpg": { "items": [ { "box": [0,0,575,1200], "is": "laimer" }, { "box": [410,0,1085,1200], "is": "laimer" } ], "maybe": [] },
+    "watches-3.jpg": { "items": [ { "box": [36,12,247,356], "is": "\\bm\\.?a\\.?t\\b" }, { "box": [434,12,646,356], "is": "\\bm\\.?a\\.?t\\b" }, { "box": [882,18,1045,348], "is": "\\bm\\.?a\\.?t\\b" } ], "maybe": [] },
+    "watches-6-shelf.jpg": { "items": [ { "box": [237,180,345,413], "is": "" }, { "box": [348,320,450,563], "is": "" }, { "box": [437,517,622,742], "is": "" }, { "box": [817,60,922,672], "is": "" }, { "box": [925,540,1037,745], "is": "" }, { "box": [132,555,280,800], "is": "" } ],
+      "maybe": [], "decoy_note": "the loose case lid at 240,730 and the two bracelets without a watch are not pieces" },
+    "crowded-table.jpg": { "crowd": "about 60 real coins and one note, blurred, and a book cover with some 35 printed coins", "decoys": [[0,0,480,490]], "items": [], "maybe": [] }
+  }
+}

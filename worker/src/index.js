@@ -2,6 +2,8 @@
 // v2.5: /identify modes identify / read / date (focused year re-read on full-res crops), temperature 0, KV cache by image hash;
 //       /prices in the coin's own currency + ECB fx, BU/Proof set issues flagged.
 // v2.6: /market reads prices with fixed rules (no model), monthly counters for Numista and Tavily, metal value and mint letter in /prices.
+// v2.7: several pieces in one photo. /identify modes auto (find every piece; one piece -> also read it, in the same call),
+//       crops (up to 4 different pieces in one call) and dates (up to 10 date close-ups in one call); /market?peek=1 answers from the cache only.
 // Endpoints: GET /health, POST /identify, GET /candidates, GET /prices, GET /comps, GET /market (v2.4, watch prices with sources).
 // Secrets (wrangler secret put): NUMISTA_API_KEY, GEMINI_API_KEY, EBAY_CLIENT_ID, EBAY_CLIENT_SECRET (eBay optional), TAVILY_API_KEY (optional, /market).
 // Bindings (wrangler.toml, all optional so a missing one degrades instead of failing): CACHE (KV), LIMIT_API, LIMIT_AI (rate limit).
@@ -178,6 +180,7 @@ async function handleCandidates(req, env, ctx, url) {
   const year = (url.searchParams.get('year') || '').match(/\d{4}/)?.[0] || '';
   const hint = (url.searchParams.get('hint') || '').trim().slice(0, 60); // guessed denomination when not printed
   const wide = url.searchParams.get('wide') === '1';
+  const design = url.searchParams.get('design') === '1'; // v2.7: q names the design, and a design has one value
   // Physical clues read from the photo (v2.3): metal colour, edge/outline, notches, size in mm (only with a reference).
   const metal = METALS.includes(url.searchParams.get('metal')) ? url.searchParams.get('metal') : '';
   const edge = EDGES.includes(url.searchParams.get('edge')) ? url.searchParams.get('edge') : '';
@@ -197,9 +200,9 @@ async function handleCandidates(req, env, ctx, url) {
   }
   if (hidden && values?.length === 1) q = euroValueQuery(values[0]); // deduced: search that exact denomination
   else if (hidden && values?.length) q = values.every((v) => v < 1) ? 'euro cent' : 'euro';
-  const valueKnown = (!hidden && /\d/.test(q)) || values?.length === 1;
+  const valueKnown = (!hidden && (design || /\d/.test(q))) || values?.length === 1;
 
-  const key = `cand:v4:${category}:${q.toLowerCase()}:${issuer || country.toLowerCase()}:${year}:${hidden ? 'h' : ''}:${(values || []).join('/')}:${limit}`;
+  const key = `cand:v4:${category}:${q.toLowerCase()}:${issuer || country.toLowerCase()}:${year}:${hidden ? 'h' : ''}${design ? 'd' : ''}:${(values || []).join('/')}:${limit}`;
   const out = await cached(env, ctx, key, DAY, async () => {
     // Narrow first, then widen until something comes back (each try is one Numista call).
     const tries = [];
@@ -450,6 +453,71 @@ Read ONLY the date (year) and small text. Do not guess anything that is not visi
 - mint_mark, legend (all readable text, " | " separated), country (English short name, "" if not readable).`;
 }
 
+// v2.7: the collectors' name of a design finds the right catalogue entry at once ("1 dollar" alone matches hundreds).
+const DESIGN_SCHEMA = { ...IDENTIFY_CLUES_SCHEMA, properties: { ...IDENTIFY_CLUES_SCHEMA.properties, design: SCH_STR } };
+const DESIGN_TEXT = `design (coins only): the established collectors' name of the design if you recognise it for certain, without the value: "Morgan", "Kennedy", "Mercury", "Silver Eagle", "Walking Liberty", "Buffalo", "Semeuse". "" for euro coins, notes, watches, and whenever you are not certain.
+The design never tells you the year: year is "" unless you see its digits in the picture, and then date_box says where.`;
+
+// v2.7: one photo, any number of pieces. The box list and, when there is only one piece, its full reading in ONE call,
+// so a single scan costs no extra request. Same fields and rules as the identify mode.
+const AUTO_SCHEMA = {
+  type: 'object',
+  properties: {
+    count: { type: 'integer' },
+    pieces: { type: 'array', items: { type: 'object', properties: { kind: { type: 'string', enum: ['watch', 'coin', 'banknote', 'unknown'] }, box_2d: SCH_BOX }, required: ['kind', 'box_2d'] } },
+    single: DESIGN_SCHEMA,
+  },
+  required: ['count', 'pieces'],
+};
+function autoPromptText(kind, notes, focus) {
+  // second try for a photo with too many pieces to list
+  if (focus) return `This photo shows many watches, coins or banknotes. Pick the 20 biggest and clearest real pieces and box each one: pieces = up to 20 entries, box_2d = [ymin,xmin,ymax,xmax] on a 0-1000 scale, tight around one whole piece, kind = watch, coin, banknote or unknown. Never box a group, and never a picture printed on a book, poster or label. count: how many pieces there are in all. Leave "single" out.`;
+  return `STEP 1. Find every separate watch, coin and banknote in this photo of a flea-market stall, table, tray, album page or hand.
+count: first count them all, the small, dark, cut-off and half-hidden ones too.
+pieces: then one entry for each piece you counted, in reading order. More than 40 (a full table, an album page, a box of coins): give the 40 you see best. Never answer with an empty list because there are many. box_2d = [ymin,xmin,ymax,xmax] on a 0-1000 scale, tight around the WHOLE piece (a watch with its strap or bracelet, a note with its folded parts).
+- Scan the whole photo, the edges and the small pieces too. Pieces that touch, overlap, lie on top of each other or are rotated each get their own box. A partly hidden piece counts if you can still tell what it is.
+- One piece = one box. Never box a part of a piece (dial, date, portrait, strap), a group, a row or a pile as a whole.
+- Never box anything else: hands, price tags, labels, boxes, cases, stands, coin holders, printed pictures, jewellery, medals without a value, keys, tools, clocks.
+- If the whole picture is a montage of the front and the back of the SAME piece, that is one piece: one box around both.
+- kind "unknown": it is certainly a watch, coin or note, but you cannot tell which.
+- Nothing there: pieces is [].
+
+STEP 2. ONLY if pieces has exactly one entry, fill "single" by the rules below. With 0, 2 or more pieces leave "single" out completely.
+
+${identifyPromptText(kind, notes, 1)}
+${DESIGN_TEXT}`;
+}
+
+// v2.7: several DIFFERENT pieces, each cut out of one photo at full resolution.
+const CROPS_SCHEMA = {
+  type: 'object',
+  properties: { pieces: { type: 'array', items: { ...DESIGN_SCHEMA, properties: { n: { type: 'integer' }, is_item: { type: 'boolean' }, readable: { type: 'boolean' }, ...DESIGN_SCHEMA.properties }, required: ['n', 'is_item', 'readable', ...IDENTIFY_CLUES_SCHEMA.required] } } },
+  required: ['pieces'],
+};
+function cropsPromptText(notes, n) {
+  return `There are ${n} pictures, "Piece 1" to "Piece ${n}". Each shows a DIFFERENT piece, cut out of one photo of a table. Read each one on its own: never carry a country, year, maker or value over from one picture to another.
+Return pieces: exactly ${n} entries, with n = the number of the picture.
+- In each picture the piece is the one in the MIDDLE that fills most of the picture. Parts of neighbours may show at the edges: ignore them.
+- is_item: false if the middle shows no watch, coin or banknote (a hand, a price tag, a box, an empty holder, a medal, jewellery).
+- readable: false if it is too small, blurred, dark or hidden to say what it is. Then leave name, country, year, denomination, maker and model "" instead of guessing.
+- The boxes (date_box, item_box, checks) are on a 0-1000 scale of that piece's own picture. "photo 1" below means that picture.
+- Keep every note under 8 words, at most 3 checks, at most 2 entries in the other lists.
+
+${identifyPromptText('', notes, 1)}
+${DESIGN_TEXT}`;
+}
+
+const DATES_SCHEMA = {
+  type: 'object',
+  properties: { reads: { type: 'array', items: { ...READ_SCHEMA, properties: { n: { type: 'integer' }, ...READ_SCHEMA.properties }, required: ['n', ...READ_SCHEMA.required] } } },
+  required: ['reads'],
+};
+function datesPromptText(n) {
+  return `There are ${n} pictures, "Piece 1" to "Piece ${n}", each of a DIFFERENT coin or banknote. Return reads: exactly ${n} entries, with n = the number of the picture. Read each one on its own; the years have nothing to do with each other.
+For each picture: ${readPromptText(true)}`;
+}
+const numbered = (imgs) => imgs.flatMap((im, i) => [{ text: `Piece ${i + 1}:` }, im]);
+
 function trayPromptText() {
   return `This photo shows several collectibles (watches, coins, banknotes) on a table or tray. List each distinct piece:
 label (1, 2, 3 in reading order), guess (a short name from what is visible), box_2d [ymin,xmin,ymax,xmax] on a 0-1000 scale,
@@ -457,20 +525,27 @@ score 0-1 (how promising it looks for a resale flip, from visible brand, metal, 
 Never give prices. summary: e.g. "6 watches / 1 to check".`;
 }
 
-async function gemini(env, parts, schema) {
+// v2.7: a model that just answered 429 is left alone for a while (this isolate only), so the next calls of the same scan
+// go straight to one that works. The wait is what Google asks for, between 1 and 10 minutes.
+const restUntil = new Map();
+const resting = (m) => (restUntil.get(m) || 0) > Date.now();
+
+async function gemini(env, parts, schema, patience = 1) {
   if (!env.GEMINI_API_KEY) throw new HttpError(501, 'not_configured', 'Gemini key missing on the server.');
   // A busy (503) lite model usually answers a second later: one more pass over the lite models after a short pause.
   const chain = [...new Set([env.GEMINI_MODEL, ...GEMINI_CHAIN].filter(Boolean)), ...GEMINI_CHAIN.filter((m) => /lite/.test(m))];
   const firstPass = chain.length - GEMINI_CHAIN.filter((m) => /lite/.test(m)).length;
   let last = null;
+  const allRest = chain.every(resting);
   for (const [i, model] of chain.entries()) {
+    if (resting(model) && !allRest) { last ??= new HttpError(429, 'rate_limited', 'Free reading limit reached. Try again in a minute.', 60); continue; }
     if (i === firstPass && last?.status !== 429) await new Promise((r) => setTimeout(r, 1200));
     const body = { contents: [{ role: 'user', parts }], generationConfig: { temperature: 0, responseMimeType: 'application/json', responseJsonSchema: schema } };
     let r;
     try {
       r = await fetch(`${GEMINI}/models/${encodeURIComponent(model)}:generateContent`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY }, body: JSON.stringify(body),
-        signal: AbortSignal.timeout(GEMINI_TIMEOUT_MS[i] ?? 12000),
+        signal: AbortSignal.timeout(Math.round((GEMINI_TIMEOUT_MS[i] ?? 12000) * patience)),
       });
     } catch { last = new HttpError(504, 'upstream', 'The photo reader is busy. Try again.'); continue; }
     if (r.ok) {
@@ -486,6 +561,7 @@ async function gemini(env, parts, schema) {
     }
     const t = await r.text().catch(() => '');
     if (r.status === 404 || r.status === 429 || r.status >= 500) {
+      if (r.status === 429) restUntil.set(model, Date.now() + 1000 * Math.min(600, Math.max(60, +t.match(/"retryDelay"\s*:\s*"(\d+)/)?.[1] || 60)));
       last = r.status === 429 ? new HttpError(429, 'rate_limited', 'Free reading limit reached. Try again in a minute.', 60) : new HttpError(502, 'upstream', `Gemini ${r.status}.`);
       continue;
     }
@@ -502,18 +578,18 @@ async function sha256Hex(text) {
 
 // v2.5: the same photo always gets the same answer. Answers are cached by a hash of the request (prompt version, mode,
 // kind, notes, image bytes) for 30 days; the model chain can fall back to another model, so this also pins the reading.
-const IDENTIFY_VERSION = 'id-v26';
+const IDENTIFY_VERSION = 'id-v26', MULTI_VERSION = 'm27c'; // change MULTI_VERSION with the auto, crops or dates prompts
 async function handleIdentify(req, env, ctx) {
   const len = Number(req.headers.get('Content-Length') || 0);
   if (len > MAX_BODY) throw new HttpError(413, 'too_large', 'Photos are too large. Send at most 4 photos of about 1 MB.');
   let body;
   try { body = await req.json(); } catch { throw new HttpError(400, 'bad_request', 'Send JSON: {images:[{mime,data}], kind, notes}.'); }
-  const imgs = (Array.isArray(body?.images) ? body.images : []).slice(0, 4)
+  const mode = ['tray', 'read', 'date', 'auto', 'crops', 'dates'].includes(body?.mode) ? body.mode : 'identify';
+  const imgs = (Array.isArray(body?.images) ? body.images : []).slice(0, mode === 'dates' ? 10 : 4)
     .filter((i) => typeof i?.data === 'string' && i.data.length > 100)
     .map((i) => ({ inline_data: { mime_type: /^image\/(jpeg|png|webp|heic|heif)$/.test(i.mime) ? i.mime : 'image/jpeg', data: i.data } }));
   if (!imgs.length) throw new HttpError(400, 'bad_request', 'No photo in the request.');
-  const mode = ['tray', 'read', 'date'].includes(body.mode) ? body.mode : 'identify';
-  const key = 'idf:' + await sha256Hex([IDENTIFY_VERSION, mode, body.kind || '', String(body.notes || '').slice(0, 300), ...imgs.map((i) => i.inline_data.data)].join('|'));
+  const key = 'idf:' + await sha256Hex([IDENTIFY_VERSION, mode + (body.focus === true ? '+focus' : '') + (['auto', 'crops', 'dates'].includes(mode) ? MULTI_VERSION : ''), body.kind || '', String(body.notes || '').slice(0, 300), ...imgs.map((i) => i.inline_data.data)].join('|'));
   if (env.CACHE) {
     try { const hit = await env.CACHE.get(key, 'json'); if (hit) return json(req, { ...hit, cached: true }); } catch {}
   }
@@ -529,6 +605,23 @@ async function identifyRun(env, mode, body, imgs) {
   if (mode === 'read' || mode === 'date') {
     const { data, model } = await gemini(env, [{ text: readPromptText(mode === 'date') }, imgs[0]], READ_SCHEMA);
     return { read: data && typeof data === 'object' ? data : {}, model, at: Date.now() };
+  }
+  if (mode === 'auto') {
+    const { data, model } = await gemini(env, [{ text: autoPromptText(body.kind, body.notes, body.focus === true) }, imgs[0]], AUTO_SCHEMA);
+    const pieces = Array.isArray(data?.pieces) ? data.pieces : [];
+    const clues = pieces.length === 1 && data.single?.name ? data.single : null;
+    if (clues) clues.numista_grade = gradeFromText(clues.condition_grade, clues.condition_pct);
+    return { pieces, count: Math.max(pieces.length, Math.min(500, parseInt(data?.count, 10) || 0)), clues, model, at: Date.now() };
+  }
+  if (mode === 'crops') {
+    const { data, model } = await gemini(env, [{ text: cropsPromptText(body.notes, imgs.length) }, ...numbered(imgs)], CROPS_SCHEMA, 1.75);
+    const crops = (Array.isArray(data?.pieces) ? data.pieces : []).filter((c) => c && typeof c === 'object');
+    for (const c of crops) c.numista_grade = gradeFromText(c.condition_grade, c.condition_pct);
+    return { crops, model, at: Date.now() };
+  }
+  if (mode === 'dates') {
+    const { data, model } = await gemini(env, [{ text: datesPromptText(imgs.length) }, ...numbered(imgs)], DATES_SCHEMA);
+    return { reads: Array.isArray(data?.reads) ? data.reads : [], model, at: Date.now() };
   }
   if (mode === 'tray') {
     const { data, model } = await gemini(env, [{ text: trayPromptText() }, imgs[0]], TRAY_CLUES_SCHEMA);
@@ -703,7 +796,9 @@ async function handleMarket(req, env, ctx, url) {
     return a && b ? { ...o, fx: { from: o.currency || 'EUR', to: want, rate: Math.round((a / b) * 1e6) / 1e6, source: f.source || 'ECB', date: f.date || null } } : o;
   };
   if (env.CACHE) { try { const hit = await env.CACHE.get(key, 'json'); if (hit) return json(req, await withFx({ ...hit, cached: true })); } catch {} }
-  await rateLimit(env, req, true); // costs search credits: the strict limiter (10/min/IP)
+  // v2.7: with several watches in one photo the page asks for free answers first and spends searches only on a few or on a tap
+  if (url.searchParams.get('peek') === '1' && id.basis) return json(req, { status: 'not_cached', query: q, matched_by: id.basis, search_links: marketSearchLinks(q, kind) });
+  if (id.basis) await rateLimit(env, req, true); // costs search credits: the strict limiter (10/min/IP)
 
   const links = marketSearchLinks(id.ref || !id.caliber || q.includes(id.caliber) ? q : `${q} ${id.caliber}`, kind);
   let got = { provider: 'none', error: undefined }, used = [], rejected = [], quota = null;
@@ -771,7 +866,7 @@ async function route(req, env, ctx) {
       if (p === '/' || p === '/health') {
         const [qn, qt] = await Promise.all([quotaRead(env, 'numista'), quotaRead(env, 'tavily')]);
         const month = { resets: quotaReset(), numista: { used: qn.n, limit: QUOTA.numista.limit }, tavily: { used: qt.n, limit: QUOTA.tavily.limit, off: !!qt.off } };
-        return json(req, { ok: true, version: '2.6.0', month, service: 'loupe-api', numista: !!env.NUMISTA_API_KEY, gemini: !!env.GEMINI_API_KEY, ebay: !!(env.EBAY_CLIENT_ID && env.EBAY_CLIENT_SECRET), market: { grounding: !!env.GEMINI_API_KEY, search: !!env.TAVILY_API_KEY }, cache: !!env.CACHE, ratelimit: !!(env.LIMIT_API && env.LIMIT_AI) });
+        return json(req, { ok: true, version: '2.7.0', month, service: 'loupe-api', numista: !!env.NUMISTA_API_KEY, gemini: !!env.GEMINI_API_KEY, ebay: !!(env.EBAY_CLIENT_ID && env.EBAY_CLIENT_SECRET), market: { grounding: !!env.GEMINI_API_KEY, search: !!env.TAVILY_API_KEY }, cache: !!env.CACHE, ratelimit: !!(env.LIMIT_API && env.LIMIT_AI) });
       }
       if (p === '/identify' && req.method === 'POST') { await rateLimit(env, req, true); return await handleIdentify(req, env, ctx); }
       if (req.method !== 'GET') throw new HttpError(405, 'method_not_allowed', 'Use GET.');

@@ -1,5 +1,5 @@
-// ui/hud.js (Builder A). The glass HUD card that fills in stage by stage (DESIGN_SPEC §3.2, §4.2).
-// Also exports the shared Lucide icon set and verdict metadata used by the other A screens.
+// ui/hud.js. Shared UI vocabulary: the Lucide icon set, money and range text, verdict and check metadata, title parts.
+// v2.7: the glass HUD card is gone. Scanning, the verdict and errors all live in the one sheet (ui/sheet.js).
 import { esc, fmt } from '../lib/util.js';
 
 /** Lucide paths (ISC licence), drawn with currentColor. */
@@ -32,6 +32,7 @@ export const UI_ICON_PATHS = {
   clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
   'camera-off': '<path d="M14.564 14.558a3 3 0 1 1-4.122-4.121"/><path d="m2 2 20 20"/><path d="M20 20H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 .819-.175"/><path d="M9.695 4.024A2 2 0 0 1 10.004 4h3.993a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v7.344"/>',
   tag: '<path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/>',
+  layers: '<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 12.5-9.17 4.16a2 2 0 0 1-1.66 0L2 12.5"/><path d="m22 17.5-9.17 4.16a2 2 0 0 1-1.66 0L2 17.5"/>',
   key: '<path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/>',
 };
 
@@ -101,7 +102,8 @@ export function stampHtml(verdict, small = '') {
   return `<div class="stamp ${verdict}" role="img" aria-label="Verdict: ${esc(m.word)}${small ? '. ' + esc(small) : ''}">${uiIcon(m.icon)}<span>${esc(m.word)}</span>${small ? `<small aria-hidden="true">${esc(small)}</small>` : ''}</div>`;
 }
 
-const HUD_ERR_TEXT = {
+/** Error code -> sentence (rate_limited takes the seconds left). */
+export const UI_ERR_TEXT = {
   rate_limited: (s) => `Free limit reached. Try again in ${s} s.`,
   network: () => "Couldn't reach the engine. Check your connection.",
   cors: () => "Couldn't reach the engine. Check your connection.",
@@ -112,112 +114,36 @@ const HUD_ERR_TEXT = {
   not_granted: () => 'Claude is not allowed on this page for you.',
 };
 
-/** createHud(rootEl) -> {reset(), stage(name, partial), verdict(deal, appraisal), error(err, onRetry)} */
-export function createHud(rootEl) {
-  let timer = null;
-  let filled = {};
-  rootEl.classList.add('hud', 'glass');
-  rootEl.setAttribute('aria-label', 'Scan result');
+const UI_KIND_WORD = { watch: 'Watch', coin: 'Coin', banknote: 'Banknote' };
+/** "Germany, Federal Republic of" (catalogue order) -> "Federal Republic of Germany". */
+export function placeName(s) { return String(s || '').replace(/^([^,]+), (.+ of)$/, '$2 $1'); }
 
-  function shell() {
-    rootEl.innerHTML = `
-      <div class="hud-id"><h2 class="hud-name" data-f="name"><span class="shim w"></span></h2><p class="hud-origin" data-f="origin"></p></div>
-      <dl class="hud-metrics">
-        <div><dt>Asking</dt><dd data-f="ask"><span class="shim"></span></dd></div>
-        <div><dt>Original</dt><dd data-f="orig"><span class="shim"></span></dd></div>
-        <div><dt>Condition</dt><dd data-f="cond"><span class="shim"></span></dd></div>
-        <div><dt>Resale</dt><dd data-f="resale"><span class="shim"></span></dd></div>
-      </dl>
-      <div class="hud-verdict" data-f="verdict"><div class="hud-wait">Verdict comes last</div></div>`;
+/** Title and subtitle that never say the same thing twice: what the title already names is left out below it. */
+export function titleParts(a) {
+  let title = String(a?.name || '').trim();
+  const cat = a?.catalogue?.title;
+  if (cat && title.startsWith(cat)) title = cat;
+  else for (const x of [a?.year_or_period, a?.origin, a?.maker_or_issuer]) {
+    if (x && title.endsWith(', ' + x)) title = title.slice(0, -(String(x).length + 2));
   }
-  const slot = (f) => rootEl.querySelector(`[data-f="${f}"]`);
-  function put(f, html) {
-    const el = slot(f);
-    if (!el || filled[f] === html) return;
-    filled[f] = html;
-    el.innerHTML = html;
-    el.classList.remove('fill');
-    void el.offsetWidth; // restart the fill animation
-    el.classList.add('fill');
-  }
-  function clearTimer() { if (timer) { clearInterval(timer); timer = null; } }
+  title = title || 'Unidentified piece';
+  const has = (x) => title.toLowerCase().includes(String(x).toLowerCase());
+  const place = placeName(a?.origin || a?.maker_or_issuer);
+  const kind = UI_KIND_WORD[a?.category];
+  const sub = [kind && !new RegExp(kind, 'i').test(title) ? kind : '', place && !has(place) ? place : '', a?.year_or_period && !has(a.year_or_period) ? a.year_or_period : ''].filter(Boolean).join(', ');
+  return { title, sub: sub ? sub[0].toUpperCase() + sub.slice(1) : '' };
+}
 
-  function fillFrom(p) {
-    const c = p.currency;
-    if (p.name !== undefined) put('name', esc(p.name || 'Unidentified piece'));
-    const origin = [p.origin || p.maker_or_issuer, p.year_or_period].filter(Boolean).join(' · ');
-    if (origin) put('origin', esc(origin));
-    if ('ask' in p) put('ask', p.ask == null ? '<span style="color:var(--on-glass-mute)" aria-label="Not set">—</span>' : esc(uiMoney(p.ask, c)));
-    if ('original_pct' in p) put('orig', p.original_pct == null ? '—' : p.original_pct + '%');
-    if ('condition_pct' in p) put('cond', p.condition_pct == null ? esc(p.condition_grade || '—') : p.condition_pct + '%');
-    if ('value_mid' in p) put('resale', esc(rangeText(p.value_low, p.value_high, c)));
-  }
+/** "Good, light scratches on the case" -> "Good". The full wording stays in the Condition section. */
+export function condShort(a) {
+  const g = String(a?.condition_grade || '').split(/[,;:]/)[0].trim();
+  const pct = a?.condition_pct != null ? `${a.condition_pct} %` : '';
+  return g && pct ? `${g}, ${pct}` : g || pct;
+}
 
-  const api = {
-    reset() {
-      clearTimer();
-      filled = {};
-      shell();
-      rootEl.hidden = false;
-    },
-    hide() { clearTimer(); rootEl.hidden = true; },
-    stage(name, partial = {}) {
-      if (!rootEl.firstElementChild) api.reset();
-      fillFrom(partial);
-    },
-    verdict(deal, a) {
-      clearTimer();
-      if (!rootEl.firstElementChild) api.reset();
-      fillFrom(a || {});
-      // the scan is over: any cell still waiting has no answer, so stop the shimmer
-      rootEl.querySelectorAll('.shim').forEach((sh) => sh.replaceWith(document.createTextNode('—')));
-      const v = deal?.verdict;
-      if (v) {
-        const small = v === 'BUY' ? `Pay up to ${uiMoney(deal.max_pay, a.currency)}`
-          : v === 'NEGOTIATE' ? `Open at ${uiMoney(deal.open_with, a.currency)}`
-          : v === 'PASS' ? ((a.checks || []).some((x) => x.status === 'fail') ? 'Red flag' : 'Too high') : 'More photos';
-        put('verdict', stampHtml(v, small));
-        uiVibrate([8, 40, 8]);
-      } else {
-        put('verdict', `<button type="button" class="hud-ask btn" data-act="ask">${uiIcon('tag')}<span>Add the asking price for a verdict</span></button>`);
-        slot('verdict').querySelector('[data-act=ask]').onclick = () => rootEl.dispatchEvent(new CustomEvent('loupe:needask', { bubbles: true }));
-      }
-    },
-    error(err, onRetry) {
-      clearTimer();
-      if (!rootEl.firstElementChild) api.reset();
-      rootEl.hidden = false;
-      const code = err?.code || 'network';
-      let secs = Math.max(1, Math.round(+err?.retryAfter || 40));
-      const text = err?.uiText || (HUD_ERR_TEXT[code] || (() => err?.message || 'Something went wrong. Try again.'))(secs);
-      const showDemo = code === 'network' || code === 'cors' || code === 'no_key' || code === 'not_granted';
-      const canRetry = code !== 'no_key' && code !== 'not_granted' && code !== 'bad_key';
-      filled.verdict = null;
-      slot('verdict').innerHTML = `<div class="hud-msg err" role="alert">${uiIcon(code === 'rate_limited' ? 'clock' : code === 'network' || code === 'cors' ? 'wifi-off' : 'triangle-alert')}
-        <p data-msg>${esc(text)}</p>
-        ${canRetry ? `<button type="button" class="btn" data-act="retry"${code === 'rate_limited' ? ' disabled' : ''}>Retry</button>` : ''}
-        ${showDemo ? '<button type="button" class="btn brass" data-act="demo">Use demo</button>' : ''}
-        ${code === 'bad_key' || code === 'no_key' || err?.uiText ? '<button type="button" class="btn" data-act="settings">Settings</button>' : ''}</div>`;
-      // partial rows stay; unfilled shimmer stops so nothing pretends to load
-      rootEl.querySelectorAll('.shim').forEach((s) => s.replaceWith(document.createTextNode(s.closest('[data-f=name]') ? 'No answer yet' : '—')));
-      const r = slot('verdict').querySelector('[data-act=retry]');
-      if (r && onRetry) r.onclick = () => onRetry();
-      const d = slot('verdict').querySelector('[data-act=demo]');
-      if (d) d.onclick = () => rootEl.dispatchEvent(new CustomEvent('loupe:usedemo', { bubbles: true }));
-      const s = slot('verdict').querySelector('[data-act=settings]');
-      if (s) s.onclick = () => { location.hash = '#settings'; };
-      if (code === 'rate_limited') {
-        const msg = slot('verdict').querySelector('[data-msg]');
-        timer = setInterval(() => {
-          secs -= 1;
-          if (secs <= 0) {
-            clearTimer();
-            msg.textContent = 'Ready. Try the scan again.';
-            if (r) { r.disabled = false; r.classList.add('brass'); r.focus({ preventScroll: true }); }
-          } else msg.textContent = HUD_ERR_TEXT.rate_limited(secs);
-        }, 1000);
-      }
-    },
-  };
-  return api;
+const UI_MONTH = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** "2026-05-22…" -> "22 May 2026", "2026-05" -> "May 2026"; anything else unchanged. */
+export function uiDay(t) {
+  const m = String(t || '').match(/^(\d{4})-(\d\d)(?:-(\d\d))?/);
+  return m ? `${m[3] ? +m[3] + ' ' : ''}${UI_MONTH[+m[2] - 1]} ${m[1]}` : String(t || '');
 }

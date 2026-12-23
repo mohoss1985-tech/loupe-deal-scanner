@@ -164,7 +164,8 @@ export function valueFromGrades(prices, grade, face = null, currency = null, opt
 }
 
 function nmTokens(s) {
-  return String(s ?? '').toLowerCase().replace(/euros?\b/g, 'euro').replace(/cents?\b/g, 'cent')
+  // v2.7: a fraction is one word, so "½ Cent (1⁄200 Dollar)" no longer looks like "1 Dollar"
+  return String(s ?? '').toLowerCase().replace(/½/g, '1/2').replace(/¼/g, '1/4').replace(/¾/g, '3/4').replace(/(\d+)\s*[\/⁄]\s*(\d+)/g, ' $1of$2 ').replace(/euros?\b/g, 'euro').replace(/cents?\b/g, 'cent')
     .split(/[^a-z0-9À-ɏ]+/).filter((w) => w && w.length > 0);
 }
 

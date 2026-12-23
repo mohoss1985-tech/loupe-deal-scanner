@@ -2,7 +2,7 @@
 
 Camera-first "is this a good deal?" scanner for vintage watches, coins and banknotes: point, enter the asking price, and get BUY, NEGOTIATE or PASS in seconds.
 
-![Loupe result screen](screenshots/C-result.png)
+![One photo, five pieces, each with its sourced price](screenshots/v27/live-mixed-overlap.webp)
 
 **Live demo (no key needed):** https://mohoss1985-tech.github.io/loupe-deal-scanner/?demo=1
 
@@ -23,7 +23,7 @@ Loupe started at the flea market. Its author goes there often, and the stalls ar
 - Live camera viewfinder with tap-to-scan; upload as fallback; torch control
 - Asking price in, deal verdict out: BUY / NEGOTIATE / PASS, with margin, max price to pay and an opening offer
 - HUD card that fills in progressively, originality checklist pinned to regions of the photo
-- Tray mode: one photo of many items, each tagged, best deal highlighted
+- Several pieces in one shot (v2.7): point at a table and tap once. Loupe boxes up to 20 watches, coins and notes, reads each one and prices it with the same sourced rules as a single scan
 - Modes: watch, banknote, coin, not sure; currency, market and notes
 - Collection (saved locally), light and dark themes, demo mode
 - Every price says where it comes from: "Source: … ↗" right under the price tag, with the date it was checked (Numista type page for coins and notes; for watches the top 3 web prices, each marked sold or asking, plus "See all N sources")
@@ -41,6 +41,30 @@ Watches have no free catalogue. The Worker's `GET /market` searches the web with
 - **A maker alone is not enough.** The app then asks for a photo of the case back or movement.
 
 The search uses Tavily's free plan (secret `TAVILY_API_KEY`), or Gemini with Google Search if the key has quota for it. Marketplace pages are never fetched. Results are kept for 24 h (6 h when nothing was found). If nothing fits, the app offers ready-made Chrono24, eBay sold and Catawiki searches.
+
+## Several pieces in one photo (v2.7)
+
+One tap, no mode to choose. The first AI call lists every piece; if there is only one, the same call also reads it, so a single scan costs nothing extra.
+
+- **Each piece is read from its own full-resolution crop**, 4 crops per call. Dates are then zoomed, 10 per call. 20 pieces take 8 AI calls, under the server's limit of 10 a minute.
+- **Same price rules as a single scan.** In a group nobody confirms a match, so only an exact catalogue match gets a price. A date that is not certain is asked, unless every possible year has the same value.
+- **Identical coins cost one lookup.** At most 2 new watches per photo are searched by themselves (2 of the 60 daily searches each); the others wait for a tap.
+- **Euro coins measure each other.** A coin side without a printed value is checked against the size of its neighbours.
+- **One bad piece never spoils the rest.** Each one is done, waiting, unsure or failed by itself, and says so in plain words.
+- **No guessed values and no ranking.** Engines without the catalogue show names only.
+
+`tools/multi-eval.mjs` measures this on the photos in `tools/fixtures/multi/`. Results on 2026-12-22, with the smallest free Gemini model:
+
+| Photo | Pieces | Found | Wrong boxes | Named correctly |
+|---|---|---|---|---|
+| Note, coin on it, two touching coins, tilted watch, price tag | 5 | 5 | 0 | 4 (the note's date is covered: wrong series, marked unsure) |
+| Euro coins, some overlapping | 17 | 17 | 0 | 14, most by value only: their country is on the other side. 2 priced |
+| US silver coins | 7 | 7 (4 in one of three runs) | 0 | 6 by value, before the last changes to the catalogue search. 0 priced |
+| Two watches / three watches | 2 / 3 | 2 / 3 | 0 | 2 / 3, brand only |
+| Six early watches in a showcase | 6 | 6 | 1 (a loose case lid) | 0: no readable maker, marked unsure |
+| Very full table, blurred | about 60 | 20 on the second try, which the app does by itself | 0 | not measured |
+
+No piece got a wrong price in the last run of each photo. Two did in earlier runs, and both causes are fixed and covered by tests.
 
 ## Where the facts come from (v2.6)
 
@@ -70,7 +94,7 @@ Fees (checked 2026-12-21, marginal tiers): eBay watches 15% to $1,000, 6.5% to $
 
 ```
 node tools/build.mjs      # builds docs/index.html and dist/artifact/index.html
-node tools/check.mjs      # self-checks (more than 200)
+node tools/check.mjs      # self-checks (about 250)
 python3 -m http.server -d docs 8080   # then open http://localhost:8080/?demo=1
 ```
 The camera needs HTTPS or localhost.

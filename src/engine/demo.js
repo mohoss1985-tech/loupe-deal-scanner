@@ -1,7 +1,8 @@
 // engine/demo.js (Builder B). Scripted, no-network engine (DESIGN_SPEC §7).
 // ?fail=429|401|402|network|bad_output|empty forces each error state.
-import { LoupeError } from '../lib/util.js';
+import { LoupeError, cropBox } from '../lib/util.js';
 import { normalize, normalizeTray, stagePartial, STAGES } from '../lib/schema.js';
+import { cleanPieces, newItem, MULTI_TEXT } from '../lib/multi.js';
 import { DEMO_IMG } from '../assets/demo/images.js';
 
 /** Stage times in ms after Scan (§7). */
@@ -202,6 +203,19 @@ export const DEMO_TRAY_FOCUS = {
   },
 };
 
+/** v2.7 one-shot demo: the same tray photo, item by item, ending in every state the UI has to show. Values are samples. */
+export const DEMO_MULTI = [
+  { box_2d: [70, 640, 777, 719], name: 'Rose-gold wristwatch on a leather strap', low: 150, high: 260, end: 'done', year: 'c. 1920s', note: 'The strap is a later replacement' },
+  { box_2d: [209, 185, 476, 270], name: 'Wristlet with enamel dial', low: 120, high: 220, end: 'done', year: 'c. 1915', note: 'Porcelain dial, wire lugs' },
+  { box_2d: [371, 272, 650, 352], focus: true, low: 400, high: 700, end: 'done' },
+  { box_2d: [510, 723, 858, 871], name: 'Engraved silver hunter wristlet', low: 90, high: 160, end: 'waiting', year: 'c. 1910s', note: 'Engraving is worn' },
+  { box_2d: [601, 341, 858, 484], name: 'Open hunter watch, movement showing', end: 'done', year: 'c. 1910s', note: 'The lid hinge looks loose' },
+  { box_2d: [650, 104, 928, 219], end: 'unsure' },
+];
+/** ms after the shutter: boxes, first reading, then one more piece every `step`. */
+export const DEMO_MULTI_TIMINGS = { boxes: 900, read: 1000, step: 350, price: 700 };
+const DEMO_SOURCE = { name: 'Sample value, not a real price', url: null };
+
 let demoCursor = 0;
 
 function demoFail() {
@@ -233,6 +247,17 @@ function demoThrowFor(code) {
   if (code === '401') throw new LoupeError('bad_key');
   if (code === 'network' || code === 'cors') throw new LoupeError(code);
 }
+
+function demoAnalysis(d, currency) {
+  const raw = d.focus ? DEMO_TRAY_FOCUS.raw : {
+    category: 'watch', name: d.name, year_or_period: d.year, confidence: 'medium', confidence_pct: 60,
+    checks: [{ label: 'Visible detail', status: 'ok', note: d.note }], condition_notes: [d.note],
+    photos_to_add: ['The movement', 'Inside the case back'], currency: 'USD', value_low: d.low, value_mid: d.low && (d.low + d.high) / 2, value_high: d.high,
+    summary: d.low ? 'Sample result with a sample value.' : 'Sample result: no price was found for this one.', price_basis: 'model_estimate', illustrative: true,
+  };
+  return normalize(raw, { currency, engine: 'demo' });
+}
+const demoValue = (a) => (a.value_mid == null ? null : { low: a.value_low, mid: a.value_mid, high: a.value_high, currency: a.currency, basis: 'sample', source: { ...DEMO_SOURCE }, checked_at: null, sample: true });
 
 export function createDemoEngine(settings = {}) {
   return {
@@ -269,9 +294,64 @@ export function createDemoEngine(settings = {}) {
       const fail = demoFail();
       await demoWait(DEMO_TIMINGS.tray, opts.signal);
       demoThrowFor(fail);
-      const tray = normalizeTray(fail === 'empty' ? { items: [] } : DEMO_TRAY.raw, { currency: opts.currency || 'USD', engine: 'demo' });
+      const tray = normalizeTray(fail === 'empty' ? { items: [] } : DEMO_TRAY.raw, { currency: opts.currency || 'USD', engine: 'demo', sample: true });
       for (const it of tray.items) it.demo_id = DEMO_TRAY.demo_id[it.label] || null;
       return tray;
+    },
+
+    /** v2.7: opts.demoId of a single sample -> 'single'; anything else -> the six watches, step by step. */
+    async scanAuto(image, opts = {}) {
+      const fail = demoFail(), one = DEMO_ITEMS.find((x) => x.id === opts.demoId);
+      if (one) {
+        await demoWait(100, opts.signal);
+        demoThrowFor(fail);
+        const it = newItem({ kind: one.raw.category, box_2d: one.raw.item_box }, 0);
+        return { mode: 'single', items: [{ ...it, demo_id: one.id }], more: 0 };
+      }
+      await demoWait(DEMO_MULTI_TIMINGS.boxes, opts.signal);
+      demoThrowFor(fail);
+      const { pieces, more } = cleanPieces(fail === 'empty' ? [] : DEMO_MULTI.map((d) => ({ kind: 'watch', box_2d: d.box_2d })));
+      if (!pieces.length) return { mode: 'single', items: [], more: 0 };
+      const items = pieces.map((p, i) => ({ ...newItem(p, i), sample: DEMO_MULTI.findIndex((d) => String(d.box_2d) === String(p.box_2d)) }));
+      const tell = () => { try { opts.onItems?.(items.map((x) => ({ ...x }))); } catch (e) { console.error(e); } };
+      tell();
+      for (const it of items) { try { it.crop = image ? await cropBox(image, it.box_2d, { pad: 0.08, max: 1024 }) : null; } catch { it.crop = null; } it.status = 'reading'; }
+      tell();
+      await demoWait(DEMO_MULTI_TIMINGS.read, opts.signal);
+      for (const [i, it] of items.entries()) {
+        const d = DEMO_MULTI[it.sample], bad = i === 0 && fail === 'item';
+        if (bad) Object.assign(it, { status: 'error', message: MULTI_TEXT.failed });
+        else if (d.end === 'unsure') Object.assign(it, { status: 'unsure', message: MULTI_TEXT.small });
+        else {
+          it.analysis = demoAnalysis(d.end === 'waiting' ? { ...d, low: null, high: null } : d, opts.currency || 'USD');
+          it.name = it.analysis.name;
+          if (d.end === 'waiting') Object.assign(it, { status: 'waiting', wait: 'price', message: MULTI_TEXT.tap_price });
+          else { it.status = 'pricing'; tell(); await demoWait(DEMO_MULTI_TIMINGS.step, opts.signal); Object.assign(it, { status: 'done', value: demoValue(it.analysis), message: d.low ? null : MULTI_TEXT.no_price }); }
+        }
+        tell();
+        await demoWait(DEMO_MULTI_TIMINGS.step, opts.signal);
+      }
+      return { mode: 'multi', items: items.map((x) => ({ ...x })), more };
+    },
+
+    async scanItem(item, opts = {}) {
+      const d = DEMO_MULTI[item.sample], it = { ...item, message: null };
+      const tell = () => { try { opts.onItem?.({ ...it }); } catch (e) { console.error(e); } };
+      it.status = item.analysis ? 'pricing' : 'reading'; tell();
+      await demoWait(DEMO_MULTI_TIMINGS.price, opts.signal);
+      if (!d || d.end === 'unsure') return Object.assign(it, { status: 'unsure', message: MULTI_TEXT.small });
+      it.analysis = demoAnalysis(d, opts.currency || 'USD');
+      return Object.assign(it, { status: 'done', name: it.analysis.name, value: demoValue(it.analysis), wait: undefined, message: d.low ? null : MULTI_TEXT.no_price });
+    },
+
+    /** Several waiting items at once; same as calling scanItem on each. */
+    async scanItems(items, opts = {}) {
+      const list = items.map((x) => ({ ...x }));
+      for (const [i, it] of list.entries()) if (['waiting', 'error', 'found'].includes(it.status)) {
+        list[i] = await this.scanItem(it, { ...opts, onItem: (x) => { list[i] = x; opts.onItems?.(list.slice()); } });
+        opts.onItems?.(list.slice());
+      }
+      return list;
     },
 
     async test() {
