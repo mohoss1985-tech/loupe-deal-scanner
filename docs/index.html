@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#1a0b0f">
-<meta name="version" content="2.7.0">
+<meta name="version" content="2.7.1">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23C9A24A%22 stroke-width=%222.5%22 stroke-linecap=%22round%22%3E%3Ccircle cx=%2211%22 cy=%2211%22 r=%227%22/%3E%3Cpath d=%22m20 20-4-4%22/%3E%3C/svg%3E">
 <title>Loupe: flea-market deal scanner</title>
 <meta name="description" content="Point your phone at a vintage watch, coin or banknote at a flea market. Loupe identifies it, checks originality and condition, estimates resale and tells you BUY, NEGOTIATE or PASS for the asking price.">
@@ -3901,7 +3901,7 @@ function createPreciseEngine(settings = {}) {
       }
       if (mid == null && !summary) {
         summary = category === 'watch' || category === 'other'
-          ? (comps?.not_configured ? 'Price comparisons from eBay coming soon. Watches have no free catalogue price, so no price is shown yet.' : 'Not enough live listings to price this piece.')
+          ? (comps?.not_configured ? 'No price found for this piece, so none is shown.' : 'Not enough live listings to price this piece.')
           : (candidates.length ? 'You did not pick a catalogue match, so no price is shown. Try another photo of both sides.' : 'No catalogue match found. Try a sharper photo of both sides.');
       }
 
@@ -4029,7 +4029,7 @@ function createPreciseEngine(settings = {}) {
       try {
         const h = await prCall('/health');
         if (!h?.ok) return { ok: false, error: 'The Loupe server did not answer.' };
-        return { ok: !!(h.numista && h.gemini), model: `Numista ${h.numista ? '✓' : '✗'} · Gemini ${h.gemini ? '✓' : '✗'} · eBay ${h.ebay ? '✓' : 'not set up'}` };
+        return { ok: !!(h.numista && h.gemini), model: `Numista ${h.numista ? '✓' : '✗'} · Gemini ${h.gemini ? '✓' : '✗'}${h.ebay ? ' · eBay ✓' : ''}` };
       } catch (e) { return { ok: false, error: e.message }; }
     },
   };
@@ -6008,7 +6008,7 @@ function sheetCurSymbol(cur) {
 
 
 /** Shown in Settings so a cached old build can be spotted (audit P0-4). Keep in step with index.html meta. */
-const LOUPE_VERSION = '2.7.0';
+const LOUPE_VERSION = '2.7.1';
 
 const SET_CURRENCIES = ['USD', 'EUR', 'GBP', 'CHF', 'CAD', 'AUD', 'JPY', 'AED', 'MAD'];
 const SET_MARKETS = [['Global', 'Global'], ['Europe', 'Europe'], ['US', 'United States'], ['UK', 'United Kingdom'], ['Middle East', 'Middle East'], ['Asia', 'Asia']];

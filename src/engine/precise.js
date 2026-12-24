@@ -469,7 +469,7 @@ export function createPreciseEngine(settings = {}) {
       }
       if (mid == null && !summary) {
         summary = category === 'watch' || category === 'other'
-          ? (comps?.not_configured ? 'Price comparisons from eBay coming soon. Watches have no free catalogue price, so no price is shown yet.' : 'Not enough live listings to price this piece.')
+          ? (comps?.not_configured ? 'No price found for this piece, so none is shown.' : 'Not enough live listings to price this piece.')
           : (candidates.length ? 'You did not pick a catalogue match, so no price is shown. Try another photo of both sides.' : 'No catalogue match found. Try a sharper photo of both sides.');
       }
 
@@ -597,7 +597,7 @@ export function createPreciseEngine(settings = {}) {
       try {
         const h = await prCall('/health');
         if (!h?.ok) return { ok: false, error: 'The Loupe server did not answer.' };
-        return { ok: !!(h.numista && h.gemini), model: `Numista ${h.numista ? '✓' : '✗'} · Gemini ${h.gemini ? '✓' : '✗'} · eBay ${h.ebay ? '✓' : 'not set up'}` };
+        return { ok: !!(h.numista && h.gemini), model: `Numista ${h.numista ? '✓' : '✗'} · Gemini ${h.gemini ? '✓' : '✗'}${h.ebay ? ' · eBay ✓' : ''}` };
       } catch (e) { return { ok: false, error: e.message }; }
     },
   };
